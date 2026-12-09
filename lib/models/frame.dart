@@ -1,3 +1,4 @@
+import 'dart:math' as math;
 import 'dart:ui';
 
 /// All drawing happens in a fixed square space. The view and the exporter
@@ -5,43 +6,162 @@ import 'dart:ui';
 /// every screen.
 const double kCanvasSize = 1000;
 
+/// How a freehand stroke looks.
+enum BrushType { brush, pencil, crayon, marker, pen, airbrush }
+
+extension BrushTypeName on BrushType {
+  String get label {
+    switch (this) {
+      case BrushType.brush:
+        return 'Brush';
+      case BrushType.pencil:
+        return 'Pencil';
+      case BrushType.crayon:
+        return 'Crayon';
+      case BrushType.marker:
+        return 'Marker';
+      case BrushType.pen:
+        return 'Pen';
+      case BrushType.airbrush:
+        return 'Airbrush';
+    }
+  }
+}
+
 /// One drawing instruction. Hand strokes and code commands share this type,
 /// so a frame can mix both.
 abstract class DrawOp {
   const DrawOp();
 
   void paint(Canvas canvas, Size size);
+
+  DrawOp translated(Offset delta);
+
+  /// Points that decide if a lasso caught this shape.
+  List<Offset> get anchors;
 }
 
 /// A freehand stroke made of points.
 class StrokeOp extends DrawOp {
-  StrokeOp({required this.points, required this.color, required this.width});
+  const StrokeOp({
+    required this.points,
+    required this.color,
+    required this.width,
+    this.brush = BrushType.brush,
+    this.alpha = 1.0,
+    this.erase = false,
+  });
 
   final List<Offset> points;
   final Color color;
   final double width;
+  final BrushType brush;
+  final double alpha;
+  final bool erase;
+
+  @override
+  List<Offset> get anchors => points;
+
+  @override
+  StrokeOp translated(Offset delta) {
+    return StrokeOp(
+      points: points.map((Offset p) => p + delta).toList(),
+      color: color,
+      width: width,
+      brush: brush,
+      alpha: alpha,
+      erase: erase,
+    );
+  }
 
   @override
   void paint(Canvas canvas, Size size) {
     if (points.isEmpty) return;
     final double s = size.width / kCanvasSize;
+    // Width in canvas units, scaled once below.
+    final double strokeWidth = math.max(0.8, width * s);
+    final List<Offset> pts = points.map((Offset p) => p * s).toList();
+
     final Paint paint = Paint()
-      ..color = color
-      ..strokeWidth = width * s
+      ..style = PaintingStyle.stroke
       ..strokeCap = StrokeCap.round
       ..strokeJoin = StrokeJoin.round
-      ..style = PaintingStyle.stroke;
-
-    if (points.length == 1) {
-      canvas.drawCircle(points.first * s, width * s / 2, paint..style = PaintingStyle.fill);
-      return;
+      ..color = erase ? const Color(0xFF000000) : color.withValues(alpha: color.a * alpha);
+    if (erase) {
+      paint
+        ..blendMode = BlendMode.clear
+        ..color = const Color(0xFF000000);
     }
 
-    final Path path = Path()..moveTo(points.first.dx * s, points.first.dy * s);
-    for (int i = 1; i < points.length; i++) {
-      path.lineTo(points[i].dx * s, points[i].dy * s);
+    switch (brush) {
+      case BrushType.brush:
+        canvas.drawPath(_smooth(pts), paint..strokeWidth = strokeWidth);
+      case BrushType.pen:
+        canvas.drawPath(
+          _smooth(pts),
+          paint
+            ..strokeWidth = strokeWidth * 0.82
+            ..strokeCap = StrokeCap.round,
+        );
+      case BrushType.marker:
+        canvas.drawPath(
+          _smooth(pts),
+          paint
+            ..strokeWidth = strokeWidth
+            ..strokeCap = StrokeCap.square
+            ..strokeJoin = StrokeJoin.bevel
+            ..color = (erase ? const Color(0xFF000000) : color.withValues(alpha: 0.45 * alpha)),
+        );
+      case BrushType.pencil:
+        canvas.drawPath(
+          _smooth(pts),
+          paint
+            ..strokeWidth = strokeWidth * 0.62
+            ..color = erase ? const Color(0xFF000000) : color.withValues(alpha: 0.62 * alpha),
+        );
+        _grain(canvas, pts, strokeWidth * 0.55, paint, 0.55, 3);
+      case BrushType.crayon:
+        _grain(canvas, pts, strokeWidth, paint, 0.42, 7);
+      case BrushType.airbrush:
+        _grain(canvas, pts, strokeWidth * 1.5, paint, 0.16, 5);
     }
-    canvas.drawPath(path, paint);
+  }
+
+  /// Points are pushed through a quadratic curve so fast movement makes a
+  /// smooth line, not a cracked one.
+  Path _smooth(List<Offset> pts) {
+    final Path path = Path()..moveTo(pts.first.dx, pts.first.dy);
+    if (pts.length == 1) {
+      path.addOval(Rect.fromCircle(center: pts.first, radius: 0.4));
+      return path;
+    }
+    if (pts.length == 2) {
+      path.lineTo(pts[1].dx, pts[1].dy);
+      return path;
+    }
+    for (int i = 1; i < pts.length - 1; i++) {
+      final Offset mid = Offset((pts[i].dx + pts[i + 1].dx) / 2, (pts[i].dy + pts[i + 1].dy) / 2);
+      path.quadraticBezierTo(pts[i].dx, pts[i].dy, mid.dx, mid.dy);
+    }
+    path.lineTo(pts.last.dx, pts.last.dy);
+    return path;
+  }
+
+  /// Small dots along the stroke give pencil, crayon and airbrush their grain.
+  void _grain(Canvas canvas, List<Offset> pts, double spread, Paint paint, double dotAlpha, int perPoint) {
+    final math.Random random = math.Random(points.length * 7919 + width.round());
+    final Paint dot = Paint()
+      ..style = PaintingStyle.fill
+      ..color = (erase ? const Color(0xFF000000) : color).withValues(alpha: dotAlpha * alpha)
+      ..blendMode = erase ? BlendMode.clear : BlendMode.srcOver;
+    for (int i = 0; i < pts.length; i++) {
+      for (int k = 0; k < perPoint; k++) {
+        final double dx = (random.nextDouble() - 0.5) * spread;
+        final double dy = (random.nextDouble() - 0.5) * spread;
+        final double r = spread * (0.08 + random.nextDouble() * 0.10);
+        canvas.drawCircle(pts[i] + Offset(dx, dy), r, dot);
+      }
+    }
   }
 }
 
@@ -52,6 +172,12 @@ class LineOp extends DrawOp {
   final Offset b;
   final Color color;
   final double width;
+
+  @override
+  List<Offset> get anchors => <Offset>[a, b];
+
+  @override
+  LineOp translated(Offset delta) => LineOp(a + delta, b + delta, color, width);
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -78,6 +204,12 @@ class CircleOp extends DrawOp {
   final bool fill;
 
   @override
+  List<Offset> get anchors => <Offset>[center];
+
+  @override
+  CircleOp translated(Offset delta) => CircleOp(center + delta, radius, color, width, fill: fill);
+
+  @override
   void paint(Canvas canvas, Size size) {
     final double s = size.width / kCanvasSize;
     canvas.drawCircle(
@@ -100,6 +232,12 @@ class RectOp extends DrawOp {
   final bool fill;
 
   @override
+  List<Offset> get anchors => <Offset>[rect.center];
+
+  @override
+  RectOp translated(Offset delta) => RectOp(rect.shift(delta), color, width, fill: fill);
+
+  @override
   void paint(Canvas canvas, Size size) {
     final double s = size.width / kCanvasSize;
     canvas.drawRect(
@@ -119,6 +257,13 @@ class PolyOp extends DrawOp {
   final Color color;
   final double width;
   final bool closed;
+
+  @override
+  List<Offset> get anchors => points;
+
+  @override
+  PolyOp translated(Offset delta) =>
+      PolyOp(points.map((Offset p) => p + delta).toList(), color, width, closed: closed);
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -150,26 +295,40 @@ class TextOp extends DrawOp {
   final Color color;
 
   @override
-  void paint(Canvas canvas, Size size) {
-    final double s = size.width / kCanvasSize;
+  List<Offset> get anchors => <Offset>[position];
+
+  @override
+  TextOp translated(Offset delta) => TextOp(position + delta, text, size, color);
+
+  @override
+  void paint(Canvas canvas, Size canvasSize) {
+    final double s = canvasSize.width / kCanvasSize;
     final ParagraphBuilder builder = ParagraphBuilder(
-      ParagraphStyle(fontSize: this.size * s, textAlign: TextAlign.left),
+      ParagraphStyle(fontSize: size * s, textAlign: TextAlign.left),
     )
       ..pushStyle(TextStyle(color: color))
       ..addText(text);
-    final Paragraph paragraph = builder.build()
-      ..layout(ParagraphConstraints(width: size.width));
+    final Paragraph paragraph = builder.build()..layout(ParagraphConstraints(width: canvasSize.width));
     canvas.drawParagraph(paragraph, position * s);
   }
 }
 
-/// One frame of the animation.
+/// One frame of the animation. A frame holds vector shapes, or one flat image
+/// after the bucket, smudge or blur tool bakes it.
 class Frame {
-  Frame({List<DrawOp>? ops}) : ops = ops ?? <DrawOp>[];
+  Frame({List<DrawOp>? ops, this.base}) : ops = ops ?? <DrawOp>[];
 
   final List<DrawOp> ops;
 
-  bool get isEmpty => ops.isEmpty;
+  /// Flattened pixels from a raster tool. Drawn under [ops].
+  Image? base;
 
-  Frame copy() => Frame(ops: List<DrawOp>.of(ops));
+  bool get isEmpty => ops.isEmpty && base == null;
+
+  Frame copy() => Frame(ops: List<DrawOp>.of(ops), base: base);
+
+  void clear() {
+    ops.clear();
+    base = null;
+  }
 }

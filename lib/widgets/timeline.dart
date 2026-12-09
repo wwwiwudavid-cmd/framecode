@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../models/frame.dart';
+import '../ui/kit.dart';
 import 'canvas_view.dart';
 
 /// The strip of frames under the canvas.
@@ -11,82 +12,144 @@ class Timeline extends StatelessWidget {
     required this.index,
     required this.onSelect,
     required this.onAdd,
-    required this.onDuplicate,
-    required this.onDelete,
+    this.playing = false,
+    this.onPlay,
+    this.onPrev,
+    this.onNext,
+    this.onLongPress,
   });
 
   final List<Frame> frames;
   final int index;
   final ValueChanged<int> onSelect;
   final VoidCallback onAdd;
-  final VoidCallback onDuplicate;
-  final VoidCallback onDelete;
+  final bool playing;
+  final VoidCallback? onPlay;
+  final VoidCallback? onPrev;
+  final VoidCallback? onNext;
+  final void Function(int index)? onLongPress;
 
   @override
   Widget build(BuildContext context) {
-    final ThemeData theme = Theme.of(context);
-    return Container(
+    return SizedBox(
       height: 92,
-      padding: const EdgeInsets.symmetric(horizontal: 8),
-      decoration: BoxDecoration(
-        border: Border(top: BorderSide(color: theme.dividerColor.withValues(alpha: 0.4))),
-      ),
       child: Row(
         children: <Widget>[
+          const SizedBox(width: 10),
+          _transport(),
+          const SizedBox(width: 10),
           Expanded(
             child: ListView.builder(
               scrollDirection: Axis.horizontal,
-              itemCount: frames.length,
+              itemCount: frames.length + 1,
+              padding: const EdgeInsets.symmetric(vertical: 14),
               itemBuilder: (BuildContext context, int i) {
-                final bool selected = i == index;
-                return GestureDetector(
-                  onTap: () => onSelect(i),
-                  child: Container(
-                    margin: const EdgeInsets.symmetric(vertical: 12, horizontal: 4),
-                    padding: const EdgeInsets.all(2),
-                    decoration: BoxDecoration(
-                      borderRadius: BorderRadius.circular(8),
-                      border: Border.all(
-                        color: selected ? theme.colorScheme.primary : theme.dividerColor,
-                        width: selected ? 2.5 : 1,
+                if (i == frames.length) {
+                  return Padding(
+                    padding: const EdgeInsets.only(right: 10),
+                    child: GestureDetector(
+                      onTap: onAdd,
+                      child: Container(
+                        width: 64,
+                        decoration: BoxDecoration(
+                          borderRadius: BorderRadius.circular(12),
+                          border: Border.all(
+                            color: Colors.white.withValues(alpha: 0.35),
+                            width: 1.4,
+                          ),
+                          color: Colors.white.withValues(alpha: 0.04),
+                        ),
+                        child: const Icon(Icons.add, color: Colors.white70, size: 26),
                       ),
                     ),
-                    child: Stack(
-                      children: <Widget>[
-                        FrameThumb(frame: frames[i], size: 60),
-                        Positioned(
-                          right: 2,
-                          bottom: 0,
-                          child: Text(
-                            '${i + 1}',
-                            style: TextStyle(
-                              fontSize: 10,
-                              fontWeight: FontWeight.bold,
-                              color: theme.colorScheme.onSurface.withValues(alpha: 0.6),
+                  );
+                }
+                final bool selected = i == index;
+                return Padding(
+                  padding: const EdgeInsets.only(right: 8),
+                  child: GestureDetector(
+                    onTap: () => onSelect(i),
+                    onLongPress: onLongPress == null ? null : () => onLongPress!(i),
+                    child: Container(
+                      width: 84,
+                      padding: const EdgeInsets.all(3),
+                      decoration: BoxDecoration(
+                        gradient: selected ? Palette.accent : null,
+                        borderRadius: BorderRadius.circular(13),
+                        boxShadow: selected
+                            ? <BoxShadow>[
+                                BoxShadow(
+                                  color: Palette.electric.withValues(alpha: 0.5),
+                                  blurRadius: 14,
+                                ),
+                              ]
+                            : null,
+                        border: Border.all(
+                          color: Colors.white.withValues(alpha: selected ? 0.6 : 0.18),
+                        ),
+                      ),
+                      child: Stack(
+                        children: <Widget>[
+                          FrameThumb(frame: frames[i], boxSize: 78, radius: 10),
+                          Positioned(
+                            right: 4,
+                            bottom: 4,
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                              decoration: BoxDecoration(
+                                color: Palette.pink,
+                                borderRadius: BorderRadius.circular(8),
+                              ),
+                              child: Text(
+                                '${i + 1}',
+                                style: const TextStyle(
+                                  fontSize: 10,
+                                  fontWeight: FontWeight.w800,
+                                  color: Colors.white,
+                                ),
+                              ),
                             ),
                           ),
-                        ),
-                      ],
+                        ],
+                      ),
                     ),
                   ),
                 );
               },
             ),
           ),
+        ],
+      ),
+    );
+  }
+
+  Widget _transport() {
+    return GlassPanel(
+      radius: 16,
+      padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 6),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
           IconButton(
-            tooltip: 'Add frame',
-            icon: const Icon(Icons.add_box_outlined),
-            onPressed: onAdd,
+            visualDensity: VisualDensity.compact,
+            iconSize: 20,
+            color: Colors.white.withValues(alpha: 0.8),
+            onPressed: onPrev,
+            icon: const Icon(Icons.skip_previous),
           ),
           IconButton(
-            tooltip: 'Duplicate frame',
-            icon: const Icon(Icons.copy_all_outlined),
-            onPressed: onDuplicate,
+            visualDensity: VisualDensity.compact,
+            iconSize: 26,
+            color: Colors.white,
+            onPressed: onPlay,
+            icon: Icon(playing ? Icons.pause_circle_filled : Icons.play_circle_fill),
           ),
           IconButton(
-            tooltip: 'Delete frame',
-            icon: const Icon(Icons.delete_outline),
-            onPressed: onDelete,
+            visualDensity: VisualDensity.compact,
+            iconSize: 20,
+            color: Colors.white.withValues(alpha: 0.8),
+            onPressed: onNext,
+            icon: const Icon(Icons.skip_next),
           ),
         ],
       ),
