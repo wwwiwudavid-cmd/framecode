@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../engine/script_engine.dart';
 import '../models/frame.dart';
 import '../samples.dart';
+import '../ui/kit.dart';
 
 /// What the code screen gives back to the editor.
 class CodeResult {
@@ -57,110 +58,152 @@ class _CodeScreenState extends State<CodeScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final ThemeData theme = Theme.of(context);
     return Scaffold(
-      appBar: AppBar(
-        title: const Text('Code'),
-        actions: <Widget>[
-          IconButton(
-            tooltip: 'Commands',
-            icon: const Icon(Icons.help_outline),
-            onPressed: _showHelp,
-          ),
-          Padding(
-            padding: const EdgeInsets.only(right: 8),
-            child: FilledButton.icon(
-              onPressed: _run,
-              icon: const Icon(Icons.play_arrow),
-              label: const Text('Run'),
-            ),
-          ),
-        ],
-      ),
-      body: Column(
-        children: <Widget>[
-          Expanded(
-            child: Container(
-              margin: const EdgeInsets.fromLTRB(12, 8, 12, 0),
-              decoration: BoxDecoration(
-                color: theme.colorScheme.surfaceContainerHighest.withValues(alpha: 0.3),
-                borderRadius: BorderRadius.circular(12),
-                border: Border.all(color: theme.dividerColor),
-              ),
-              child: TextField(
-                controller: _controller,
-                maxLines: null,
-                expands: true,
-                textAlignVertical: TextAlignVertical.top,
-                style: const TextStyle(
-                  fontFamily: 'monospace',
-                  fontSize: 14,
-                  height: 1.5,
-                ),
-                decoration: const InputDecoration(
-                  border: InputBorder.none,
-                  contentPadding: EdgeInsets.all(14),
-                  hintText: 'circle 500 500 100',
-                ),
-              ),
-            ),
-          ),
-          if (_error != null)
-            Container(
-              width: double.infinity,
-              margin: const EdgeInsets.fromLTRB(12, 8, 12, 0),
-              padding: const EdgeInsets.all(12),
-              decoration: BoxDecoration(
-                color: theme.colorScheme.errorContainer,
-                borderRadius: BorderRadius.circular(10),
-              ),
-              child: Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: <Widget>[
-                  Icon(Icons.error_outline, size: 18, color: theme.colorScheme.onErrorContainer),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: Text(
-                      _error!,
-                      style: TextStyle(color: theme.colorScheme.onErrorContainer, fontSize: 13),
+      backgroundColor: Palette.black,
+      body: PageBackground(
+        child: SafeArea(
+          child: Column(
+            children: <Widget>[
+              Padding(
+                padding: const EdgeInsets.fromLTRB(10, 6, 12, 2),
+                child: Row(
+                  children: <Widget>[
+                    NeoIconButton(
+                      icon: Icons.arrow_back,
+                      onPressed: () => Navigator.of(context).pop(),
+                      tooltip: 'Back to the drawing',
                     ),
-                  ),
-                ],
-              ),
-            ),
-          Padding(
-            padding: const EdgeInsets.fromLTRB(12, 8, 12, 4),
-            child: SizedBox(
-              height: 36,
-              child: ListView(
-                scrollDirection: Axis.horizontal,
-                children: <Widget>[
-                  for (final Sample s in samples)
-                    Padding(
-                      padding: const EdgeInsets.only(right: 8),
-                      child: ActionChip(
-                        label: Text(s.name),
-                        onPressed: () => setState(() {
-                          _controller.text = s.code;
-                          _error = null;
-                        }),
+                    const SizedBox(width: 10),
+                    const Text(
+                      'Code',
+                      style: TextStyle(fontSize: 20, fontWeight: FontWeight.w800),
+                    ),
+                    const Spacer(),
+                    NeoIconButton(icon: Icons.help_outline, onPressed: _showHelp, size: 40),
+                    const SizedBox(width: 8),
+                    NeoButton(
+                      onPressed: _run,
+                      height: 42,
+                      radius: 14,
+                      padding: const EdgeInsets.symmetric(horizontal: 16),
+                      child: const Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: <Widget>[
+                          Icon(Icons.play_arrow, size: 18, color: Colors.white),
+                          SizedBox(width: 4),
+                          Text(
+                            'Run',
+                            style: TextStyle(fontWeight: FontWeight.w800, color: Colors.white),
+                          ),
+                        ],
                       ),
                     ),
-                ],
+                  ],
+                ),
               ),
-            ),
+              Expanded(
+                child: Container(
+                  margin: const EdgeInsets.fromLTRB(12, 10, 12, 0),
+                  decoration: BoxDecoration(
+                    gradient: const LinearGradient(
+                      begin: Alignment.topCenter,
+                      end: Alignment.bottomCenter,
+                      colors: <Color>[Color(0xFF101B33), Color(0xFF070D1B)],
+                    ),
+                    borderRadius: BorderRadius.circular(18),
+                    border: Border.all(color: Colors.white.withValues(alpha: 0.14)),
+                    boxShadow: <BoxShadow>[
+                      BoxShadow(
+                        color: Colors.black.withValues(alpha: 0.5),
+                        blurRadius: 18,
+                        offset: const Offset(0, 8),
+                      ),
+                    ],
+                  ),
+                  child: TextField(
+                    controller: _controller,
+                    maxLines: null,
+                    expands: true,
+                    textAlignVertical: TextAlignVertical.top,
+                    cursorColor: Palette.cyan,
+                    style: const TextStyle(
+                      fontFamily: 'monospace',
+                      fontSize: 14,
+                      height: 1.5,
+                      color: Color(0xFFE8F0FF),
+                    ),
+                    decoration: const InputDecoration(
+                      border: InputBorder.none,
+                      contentPadding: EdgeInsets.all(14),
+                      hintText: 'circle 500 500 100',
+                      hintStyle: TextStyle(color: Colors.white24),
+                    ),
+                  ),
+                ),
+              ),
+              if (_error != null)
+                Container(
+                  width: double.infinity,
+                  margin: const EdgeInsets.fromLTRB(12, 8, 12, 0),
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: Palette.pink.withValues(alpha: 0.18),
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(color: Palette.pink.withValues(alpha: 0.5)),
+                  ),
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: <Widget>[
+                      const Icon(Icons.error_outline, size: 18, color: Palette.pink),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          _error!,
+                          style: const TextStyle(fontSize: 13, color: Colors.white),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              SizedBox(
+                height: 44,
+                child: ListView(
+                  scrollDirection: Axis.horizontal,
+                  padding: const EdgeInsets.fromLTRB(12, 8, 12, 0),
+                  children: <Widget>[
+                    for (final Sample s in samples)
+                      Padding(
+                        padding: const EdgeInsets.only(right: 8),
+                        child: ActionChip(
+                          label: Text(s.name, style: const TextStyle(fontSize: 12)),
+                          backgroundColor: const Color(0xFF152039),
+                          side: BorderSide(color: Colors.white.withValues(alpha: 0.15)),
+                          onPressed: () => setState(() {
+                            _controller.text = s.code;
+                            _error = null;
+                          }),
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+              SafeArea(
+                top: false,
+                child: SwitchListTile(
+                  dense: true,
+                  value: _append,
+                  activeThumbColor: Palette.cyan,
+                  onChanged: (bool v) => setState(() => _append = v),
+                  title: const Text('Add to the end of the timeline', style: TextStyle(fontSize: 14)),
+                  subtitle: Text(
+                    'Off: the code replaces the frames you drew.',
+                    style: TextStyle(fontSize: 12, color: Colors.white.withValues(alpha: 0.5)),
+                  ),
+                ),
+              ),
+            ],
           ),
-          SafeArea(
-            top: false,
-            child: SwitchListTile(
-              dense: true,
-              value: _append,
-              onChanged: (bool v) => setState(() => _append = v),
-              title: const Text('Add to the end of the timeline'),
-              subtitle: const Text('Off: the code replaces the frames you drew.'),
-            ),
-          ),
-        ],
+        ),
       ),
     );
   }
@@ -170,6 +213,7 @@ class _CodeScreenState extends State<CodeScreen> {
       context: context,
       showDragHandle: true,
       isScrollControlled: true,
+      backgroundColor: const Color(0xFF0A1224),
       builder: (BuildContext context) {
         final TextStyle mono = TextStyle(
           fontFamily: 'monospace',
