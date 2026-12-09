@@ -1,30 +1,43 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:math' as math;
 import 'dart:typed_data';
+import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:share_plus/share_plus.dart';
 
 import '../engine/exporter.dart';
+import '../engine/raster_tools.dart';
 import '../models/frame.dart';
+import '../models/project.dart';
+import '../ui/kit.dart';
 import '../widgets/canvas_view.dart';
 import '../widgets/timeline.dart';
 import 'code_screen.dart';
 
-class EditorScreen extends StatefulWidget {
-  const EditorScreen({super.key, this.initialFrames, this.initialFps = 12});
+enum Tool { brush, eraser, lasso, bucket, text, smudge, blur }
 
-  final List<Frame>? initialFrames;
-  final int initialFps;
+class EditorScreen extends StatefulWidget {
+  const EditorScreen({super.key, required this.project});
+
+  final Project project;
 
   @override
   State<EditorScreen> createState() => _EditorScreenState();
 }
 
+class _Snap {
+  _Snap(this.ops, this.base);
+
+  final List<DrawOp> ops;
+  final ui.Image? base;
+}
+
 class _EditorScreenState extends State<EditorScreen> {
   static const List<Color> _palette = <Color>[
-    Color(0xFF1B1B1B),
+    Color(0xFF101820),
     Color(0xFFFFFFFF),
     Color(0xFFE53935),
     Color(0xFFFB8C00),
@@ -35,20 +48,56 @@ class _EditorScreenState extends State<EditorScreen> {
     Color(0xFFEC407A),
     Color(0xFF6D4C41),
     Color(0xFF757575),
+    Color(0xFF00BCD4),
+    Color(0xFF7CB342),
+    Color(0xFFFF7043),
+    Color(0xFF5C6BC0),
+    Color(0xFFFFB74D),
+    Color(0xFF26A69A),
+    Color(0xFFAB47BC),
   ];
 
   late List<Frame> _frames;
   late int _fps;
+  late Color _paper;
+
   int _index = 0;
-  Color _color = const Color(0xFF1B1B1B);
-  double _width = 8;
-  bool _eraser = false;
+  Tool _tool = Tool.brush;
+  BrushType _brush = BrushType.brush;
+  Color _color = const Color(0xFF101820);
+  double _width = 10;
+  double _alpha = 1;
+  double _strength = 0.7;
+  bool _ruler = false;
   bool _onion = true;
+  bool _grid = false;
+  bool _hide = false;
   bool _playing = false;
   bool _busy = false;
-  Timer? _timer;
+  String _busyLabel = 'Working...';
+
+  double _zoom = 1;
+  Offset _pan = Offset.zero;
+
+  final Map<int, Offset> _pointers = <int, Offset>{};
+  double _pinchStartDist = 0;
+  double _pinchStartZoom = 1;
+  Offset _pinchStartPan = Offset.zero;
+  Offset _pinchStartFocal = Offset.zero;
+  bool _panned = false;
+
   List<Offset>? _live;
-  final List<List<DrawOp>> _undo = <List<DrawOp>>[];
+  List<Offset>? _lasso;
+  final Set<int> _selection = <int>{};
+  bool _moving = false;
+  Offset _moveFrom = Offset.zero;
+  List<DrawOp>? _moveBase;
+  List<Offset>? _rasterPath;
+
+  Timer? _timer;
+  final List<_Snap> _undo = <_Snap>[];
+  final List<_Snap> _redo = <_Snap>[];
+  List<DrawOp>? _clipboard;
   String? _lastCode;
 
   Frame get _frame => _frames[_index];
@@ -56,9 +105,9 @@ class _EditorScreenState extends State<EditorScreen> {
   @override
   void initState() {
     super.initState();
-    _fps = widget.initialFps;
-    final List<Frame>? given = widget.initialFrames;
-    _frames = (given == null || given.isEmpty) ? <Frame>[Frame()] : List<Frame>.of(given);
+    _frames = widget.project.frames;
+    _fps = widget.project.fps;
+    _paper = widget.project.background;
   }
 
   @override
@@ -67,9 +116,9 @@ class _EditorScreenState extends State<EditorScreen> {
     super.dispose();
   }
 
-  // -------------------------------------------------------------------------
+  // ---------------------------------------------------------------------------
   // Playback
-  // -------------------------------------------------------------------------
+  // ---------------------------------------------------------------------------
 
   void _togglePlay() {
     if (_playing) {
@@ -80,6 +129,10 @@ class _EditorScreenState extends State<EditorScreen> {
   }
 
   void _start() {
+    if (_frames.length < 2) {
+      _toast('Add a second frame to play.');
+      return;
+    }
     _timer?.cancel();
     setState(() => _playing = true);
     _timer = Timer.periodic(Duration(milliseconds: (1000 / _fps).round()), (Timer _) {
@@ -94,94 +147,478 @@ class _EditorScreenState extends State<EditorScreen> {
     if (mounted) setState(() => _playing = false);
   }
 
-  // -------------------------------------------------------------------------
-  // Drawing
-  // -------------------------------------------------------------------------
+  // ---------------------------------------------------------------------------
+  // Stage geometry
+  // ---------------------------------------------------------------------------
 
-  Offset _toCanvas(Offset local, Size size) {
-    return Offset(
-      local.dx / size.width * kCanvasSize,
-      local.dy / size.height * kCanvasSize,
+  Rect _paperRect(Size stage) {
+    final double base = math.min(stage.width, stage.height) * 0.94;
+    final double side = base * _zoom;
+    return Rect.fromCenter(
+      center: stage.center(Offset.zero) + _pan,
+      width: side,
+      height: side,
     );
   }
 
-  void _pushUndo() {
-    _undo.add(List<DrawOp>.of(_frame.ops));
-    if (_undo.length > 50) _undo.removeAt(0);
+  Offset? _toCanvas(Offset local, Size stage) {
+    final Rect r = _paperRect(stage);
+    if (local.dx < r.left || local.dx > r.right || local.dy < r.top || local.dy > r.bottom) {
+      return null;
+    }
+    return Offset(
+      (local.dx - r.left) / r.width * kCanvasSize,
+      (local.dy - r.top) / r.width * kCanvasSize,
+    );
   }
 
-  void _beginStroke(Offset local, Size size) {
-    if (_playing) _stop();
-    _pushUndo();
-    setState(() => _live = <Offset>[_toCanvas(local, size)]);
-  }
+  // ---------------------------------------------------------------------------
+  // Pointers: one finger draws, two fingers zoom and pan
+  // ---------------------------------------------------------------------------
 
-  void _extendStroke(Offset local, Size size) {
-    if (_live == null) return;
-    setState(() => _live!.add(_toCanvas(local, size)));
-  }
-
-  void _endStroke() {
-    final List<Offset>? points = _live;
-    if (points == null || points.isEmpty) {
-      setState(() => _live = null);
+  void _pointerDown(PointerDownEvent e, Size stage) {
+    _pointers[e.pointer] = e.localPosition;
+    if (_pointers.length >= 2) {
+      _cancelStroke();
+      _panned = true;
+      _beginPinch(stage);
       return;
     }
+    if (_panned) return;
+    final Offset? p = _toCanvas(e.localPosition, stage);
+    if (p == null) {
+      if (_selection.isNotEmpty) setState(() => _selection.clear());
+      return;
+    }
+    if (_playing) _stop();
+    _drawBegin(p);
+  }
+
+  void _pointerMove(PointerMoveEvent e, Size stage) {
+    if (!_pointers.containsKey(e.pointer)) return;
+    _pointers[e.pointer] = e.localPosition;
+    if (_pointers.length >= 2) {
+      _updatePinch(stage);
+      return;
+    }
+    if (_panned) return;
+    final Offset? p = _toCanvas(e.localPosition, stage);
+    if (p == null) return;
+    _drawMove(p);
+  }
+
+  void _pointerUp(PointerEvent e, Size stage) {
+    _pointers.remove(e.pointer);
+    if (_pointers.length >= 2) return;
+    if (_pointers.isNotEmpty) return;
+    if (_panned) {
+      _panned = false;
+      _cancelStroke();
+      return;
+    }
+    _drawEnd();
+  }
+
+  void _beginPinch(Size stage) {
+    final List<Offset> ps = _pointers.values.toList();
+    if (ps.length < 2) return;
+    _pinchStartDist = (ps[0] - ps[1]).distance;
+    _pinchStartZoom = _zoom;
+    _pinchStartPan = _pan;
+    _pinchStartFocal = (ps[0] + ps[1]) / 2;
+  }
+
+  void _updatePinch(Size stage) {
+    final List<Offset> ps = _pointers.values.toList();
+    if (ps.length < 2) return;
+    final double dist = (ps[0] - ps[1]).distance;
+    final Offset focal = (ps[0] + ps[1]) / 2;
+    if (_pinchStartDist < 1) return;
+    final double ratio = dist / _pinchStartDist;
+    final double nextZoom = (_pinchStartZoom * ratio).clamp(1.0, 8.0);
+    final Offset center = stage.center(Offset.zero);
+    final Offset startRel = _pinchStartFocal - center - _pinchStartPan;
     setState(() {
-      _frame.ops.add(StrokeOp(
-        points: List<Offset>.of(points),
-        color: _eraser ? Colors.white : _color,
-        width: _width,
-      ));
-      _live = null;
+      _zoom = nextZoom;
+      _pan = focal - center - startRel * (nextZoom / _pinchStartZoom);
     });
   }
 
-  void _dot(Offset local, Size size) {
-    if (_playing) _stop();
+  // ---------------------------------------------------------------------------
+  // Drawing
+  // ---------------------------------------------------------------------------
+
+  void _pushUndo() {
+    _undo.add(_Snap(List<DrawOp>.of(_frame.ops), _frame.base));
+    if (_undo.length > 60) _undo.removeAt(0);
+    _redo.clear();
+  }
+
+  void _cancelStroke() {
+    if (_live != null || _lasso != null || _rasterPath != null) {
+      setState(() {
+        _live = null;
+        _lasso = null;
+        _rasterPath = null;
+      });
+    }
+  }
+
+  void _drawBegin(Offset p) {
+    switch (_tool) {
+      case Tool.brush:
+      case Tool.eraser:
+        _pushUndo();
+        setState(() {
+          _live = <Offset>[p];
+        });
+      case Tool.lasso:
+        if (_selection.isNotEmpty && _insideSelection(p)) {
+          _pushUndo();
+          _moving = true;
+          _moveFrom = p;
+          _moveBase = List<DrawOp>.of(_frame.ops);
+          _lasso = null;
+        } else {
+          _selection.clear();
+          _lasso = <Offset>[p];
+        }
+        setState(() {});
+      case Tool.bucket:
+        _fillAt(p);
+      case Tool.text:
+        _askText(p);
+      case Tool.smudge:
+      case Tool.blur:
+        _pushUndo();
+        setState(() => _rasterPath = <Offset>[p]);
+    }
+  }
+
+  void _drawMove(Offset p) {
+    switch (_tool) {
+      case Tool.brush:
+      case Tool.eraser:
+        final List<Offset>? live = _live;
+        if (live == null) return;
+        if ((p - live.last).distance < 1.2) return;
+        setState(() => live.add(p));
+      case Tool.lasso:
+        if (_moving) {
+          final Offset d = p - _moveFrom;
+          final List<DrawOp> base = _moveBase!;
+          final List<DrawOp> next = <DrawOp>[];
+          for (int i = 0; i < base.length; i++) {
+            next.add(_selection.contains(i) ? base[i].translated(d) : base[i]);
+          }
+          setState(() {
+            _frame.ops
+              ..clear()
+              ..addAll(next);
+          });
+        } else {
+          final List<Offset>? path = _lasso;
+          if (path == null) return;
+          if ((p - path.last).distance < 3) return;
+          setState(() => path.add(p));
+        }
+      case Tool.smudge:
+      case Tool.blur:
+        final List<Offset>? path = _rasterPath;
+        if (path == null) return;
+        if ((p - path.last).distance < 2 + _width / 2) return;
+        setState(() => path.add(p));
+      case Tool.bucket:
+      case Tool.text:
+        break;
+    }
+  }
+
+  void _drawEnd() {
+    switch (_tool) {
+      case Tool.brush:
+      case Tool.eraser:
+        final List<Offset>? points = _live;
+        setState(() {
+          _live = null;
+        });
+        if (points == null || points.isEmpty) return;
+        List<Offset> finalPoints = List<Offset>.of(points);
+        if (_ruler && finalPoints.length > 1) {
+          finalPoints = _snapLine(finalPoints.first, finalPoints.last);
+        }
+        setState(() {
+          _frame.ops.add(
+            StrokeOp(
+              points: finalPoints,
+              color: _color,
+              width: _width,
+              brush: _tool == Tool.eraser ? BrushType.brush : _brush,
+              alpha: _tool == Tool.eraser ? 1 : _alpha,
+              erase: _tool == Tool.eraser,
+            ),
+          );
+        });
+      case Tool.lasso:
+        if (_moving) {
+          setState(() {
+            _moving = false;
+            _moveBase = null;
+          });
+        } else {
+          _finishLasso();
+        }
+      case Tool.smudge:
+      case Tool.blur:
+        final List<Offset>? path = _rasterPath;
+        setState(() => _rasterPath = null);
+        if (path != null && path.isNotEmpty) _applyRaster(path);
+      case Tool.bucket:
+      case Tool.text:
+        break;
+    }
+  }
+
+  List<Offset> _snapLine(Offset a, Offset b) {
+    final Offset v = b - a;
+    final double len = v.distance;
+    if (len < 1) return <Offset>[a, b];
+    const double step = math.pi / 12;
+    final double angle = (math.atan2(v.dy, v.dx) / step).round() * step;
+    return <Offset>[a, a + Offset(math.cos(angle), math.sin(angle)) * len];
+  }
+
+  void _finishLasso() {
+    final List<Offset>? poly = _lasso;
+    setState(() => _lasso = null);
+    if (poly == null || poly.length < 3) return;
+    final Set<int> found = <int>{};
+    for (int i = 0; i < _frame.ops.length; i++) {
+      if (_frame.ops[i].anchors.any((Offset p) => _inside(p, poly))) found.add(i);
+    }
+    setState(() {
+      _selection
+        ..clear()
+        ..addAll(found);
+    });
+    if (found.isEmpty) _toast('Nothing inside the lasso.');
+  }
+
+  bool _inside(Offset p, List<Offset> poly) {
+    bool inside = false;
+    for (int i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+      final Offset a = poly[i];
+      final Offset b = poly[j];
+      if (((a.dy > p.dy) != (b.dy > p.dy)) &&
+          (p.dx < (b.dx - a.dx) * (p.dy - a.dy) / (b.dy - a.dy) + a.dx)) {
+        inside = !inside;
+      }
+    }
+    return inside;
+  }
+
+  bool _insideSelection(Offset p) {
+    for (int i = 0; i < _frame.ops.length; i++) {
+      if (!_selection.contains(i)) continue;
+      if (_frame.ops[i].anchors.any((Offset a) => (a - p).distance < 40)) return true;
+    }
+    // Also allow a drag from the middle of the selected shapes.
+    final List<Offset> anchors = <Offset>[
+      for (int i = 0; i < _frame.ops.length; i++)
+        if (_selection.contains(i)) ..._frame.ops[i].anchors,
+    ];
+    if (anchors.length < 3) return false;
+    return _inside(p, anchors);
+  }
+
+  // ---------------------------------------------------------------------------
+  // Raster tools
+  // ---------------------------------------------------------------------------
+
+  Future<void> _rasterize(
+    Future<ui.Image> Function(ui.Image base) work, {
+    String label = 'Working...',
+  }) async {
+    if (_busy) return;
+    setState(() {
+      _busy = true;
+      _busyLabel = label;
+    });
+    try {
+      final ui.Image baked = (_frame.base != null && _frame.ops.isEmpty)
+          ? _frame.base!
+          : await RasterTools.bake(_frame);
+      final ui.Image result = await work(baked);
+      if (!mounted) return;
+      setState(() {
+        _frame.base = result;
+        _frame.ops.clear();
+        _selection.clear();
+        _busy = false;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _busy = false);
+      _toast('That tool failed. $e');
+    }
+  }
+
+  void _fillAt(Offset p) {
+    _pushUndo();
+    _rasterize(
+      (ui.Image base) => RasterTools.fill(
+        base,
+        p,
+        _color,
+        pixels: base.width,
+        tolerance: 0.04 + _strength * 0.25,
+      ),
+      label: 'Filling...',
+    );
+  }
+
+  void _applyRaster(List<Offset> path) {
+    final double radius = math.max(12, _width * 2.2);
+    if (_tool == Tool.smudge) {
+      _rasterize(
+        (ui.Image base) => RasterTools.smudge(
+          base,
+          path,
+          radius,
+          pixels: base.width,
+          strength: _strength,
+        ),
+        label: 'Smudging...',
+      );
+    } else {
+      _rasterize(
+        (ui.Image base) => RasterTools.blur(
+          base,
+          path,
+          radius,
+          pixels: base.width,
+          strength: _strength,
+        ),
+        label: 'Blurring...',
+      );
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // Text
+  // ---------------------------------------------------------------------------
+
+  Future<void> _askText(Offset at) async {
+    final TextEditingController controller = TextEditingController();
+    final String? text = await showDialog<String>(
+      context: context,
+      builder: (BuildContext context) => AlertDialog(
+        backgroundColor: const Color(0xFF0E1730),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+        title: const Text('Add text'),
+        content: TextField(
+          controller: controller,
+          autofocus: true,
+          style: const TextStyle(fontSize: 18),
+          decoration: const InputDecoration(hintText: 'Type here'),
+        ),
+        actions: <Widget>[
+          TextButton(onPressed: () => Navigator.of(context).pop(), child: const Text('Cancel')),
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(controller.text),
+            child: const Text('Add'),
+          ),
+        ],
+      ),
+    );
+    if (text == null || text.trim().isEmpty) return;
     _pushUndo();
     setState(() {
-      _frame.ops.add(StrokeOp(
-        points: <Offset>[_toCanvas(local, size)],
-        color: _eraser ? Colors.white : _color,
-        width: _width,
-      ));
+      _frame.ops.add(TextOp(at, text.trim(), 64, _color));
     });
   }
 
-  void _undoStroke() {
+  // ---------------------------------------------------------------------------
+  // Undo, redo, clipboard
+  // ---------------------------------------------------------------------------
+
+  void _undoEdit() {
     if (_undo.isEmpty) return;
     setState(() {
-      final List<DrawOp> previous = _undo.removeLast();
+      _redo.add(_Snap(List<DrawOp>.of(_frame.ops), _frame.base));
+      final _Snap snap = _undo.removeLast();
       _frame.ops
         ..clear()
-        ..addAll(previous);
+        ..addAll(snap.ops);
+      _frame.base = snap.base;
+      _selection.clear();
     });
   }
 
-  void _clearFrame() {
-    if (_frame.ops.isEmpty) return;
-    _pushUndo();
-    setState(() => _frame.ops.clear());
+  void _redoEdit() {
+    if (_redo.isEmpty) return;
+    setState(() {
+      _undo.add(_Snap(List<DrawOp>.of(_frame.ops), _frame.base));
+      final _Snap snap = _redo.removeLast();
+      _frame.ops
+        ..clear()
+        ..addAll(snap.ops);
+      _frame.base = snap.base;
+      _selection.clear();
+    });
   }
 
-  // -------------------------------------------------------------------------
+  void _copyFrame() {
+    _clipboard = List<DrawOp>.of(_frame.ops);
+    _toast('Frame copied.');
+  }
+
+  void _pasteFrame() {
+    final List<DrawOp>? clip = _clipboard;
+    if (clip == null || clip.isEmpty) {
+      _toast('Copy a frame first.');
+      return;
+    }
+    _pushUndo();
+    setState(() {
+      _frame.ops.addAll(clip.map((DrawOp op) => op.translated(const Offset(40, 40))));
+    });
+  }
+
+  void _deleteSelection() {
+    if (_selection.isEmpty) return;
+    _pushUndo();
+    setState(() {
+      final List<DrawOp> kept = <DrawOp>[];
+      for (int i = 0; i < _frame.ops.length; i++) {
+        if (!_selection.contains(i)) kept.add(_frame.ops[i]);
+      }
+      _frame.ops
+        ..clear()
+        ..addAll(kept);
+      _selection.clear();
+    });
+  }
+
+  // ---------------------------------------------------------------------------
   // Frames
-  // -------------------------------------------------------------------------
+  // ---------------------------------------------------------------------------
 
   void _addFrame() {
+    _pushUndo();
     setState(() {
       _frames.insert(_index + 1, Frame());
       _index += 1;
-      _undo.clear();
+      _selection.clear();
     });
   }
 
   void _duplicateFrame() {
+    _pushUndo();
     setState(() {
       _frames.insert(_index + 1, _frame.copy());
       _index += 1;
-      _undo.clear();
+      _selection.clear();
     });
   }
 
@@ -190,16 +627,26 @@ class _EditorScreenState extends State<EditorScreen> {
       _clearFrame();
       return;
     }
+    _pushUndo();
     setState(() {
       _frames.removeAt(_index);
       if (_index >= _frames.length) _index = _frames.length - 1;
-      _undo.clear();
+      _selection.clear();
     });
   }
 
-  // -------------------------------------------------------------------------
+  void _clearFrame() {
+    if (_frame.isEmpty) return;
+    _pushUndo();
+    setState(() {
+      _frame.clear();
+      _selection.clear();
+    });
+  }
+
+  // ---------------------------------------------------------------------------
   // Code and export
-  // -------------------------------------------------------------------------
+  // ---------------------------------------------------------------------------
 
   Future<void> _openCode() async {
     if (_playing) _stop();
@@ -207,52 +654,43 @@ class _EditorScreenState extends State<EditorScreen> {
       MaterialPageRoute<CodeResult>(builder: (_) => CodeScreen(initialCode: _lastCode)),
     );
     if (result == null || !mounted) return;
+    _lastCode = result.code;
     setState(() {
-      _lastCode = result.code;
       if (result.append) {
-        _index = _frames.length;
         _frames.addAll(result.frames);
+        _index = _frames.length - 1;
       } else {
-        _frames = List<Frame>.of(result.frames);
+        _frames
+          ..clear()
+          ..addAll(result.frames);
         _index = 0;
       }
       _undo.clear();
+      _redo.clear();
+      _selection.clear();
     });
   }
 
   Future<void> _export() async {
     if (_playing) _stop();
     if (_busy) return;
-    setState(() => _busy = true);
-    showDialog<void>(
-      context: context,
-      barrierDismissible: false,
-      builder: (_) => const Center(
-        child: Card(
-          child: Padding(
-            padding: EdgeInsets.all(24),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: <Widget>[
-                CircularProgressIndicator(),
-                SizedBox(height: 16),
-                Text('Building the GIF...'),
-              ],
-            ),
-          ),
-        ),
-      ),
-    );
-
+    setState(() {
+      _busy = true;
+      _busyLabel = 'Building the GIF...';
+    });
     try {
-      final Uint8List bytes = await GifExporter.encode(_frames, fps: _fps);
+      final Uint8List bytes = await GifExporter.encode(
+        _frames,
+        fps: _fps,
+        pixels: widget.project.pixels,
+        background: _paper,
+      );
       final Directory dir = await getTemporaryDirectory();
       final File file = File(
         '${dir.path}/framecode_${DateTime.now().millisecondsSinceEpoch}.gif',
       );
       await file.writeAsBytes(bytes);
       if (!mounted) return;
-      Navigator.of(context).pop();
       setState(() => _busy = false);
       await Share.shareXFiles(
         <XFile>[XFile(file.path, mimeType: 'image/gif')],
@@ -260,198 +698,577 @@ class _EditorScreenState extends State<EditorScreen> {
       );
     } catch (e) {
       if (!mounted) return;
-      Navigator.of(context).pop();
       setState(() => _busy = false);
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Could not make the GIF: $e')),
-      );
+      _toast('Could not make the GIF. $e');
     }
   }
 
-  // -------------------------------------------------------------------------
+  void _toast(String message) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context)
+      ..clearSnackBars()
+      ..showSnackBar(
+        SnackBar(
+          content: Text(message),
+          backgroundColor: const Color(0xFF16213C),
+          behavior: SnackBarBehavior.floating,
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+        ),
+      );
+  }
+
+  // ---------------------------------------------------------------------------
   // UI
-  // -------------------------------------------------------------------------
+  // ---------------------------------------------------------------------------
 
   @override
   Widget build(BuildContext context) {
-    final ThemeData theme = Theme.of(context);
     return Scaffold(
-      appBar: AppBar(
-        title: const Text('FrameCode', style: TextStyle(fontWeight: FontWeight.w700)),
-        actions: <Widget>[
-          IconButton(
-            tooltip: 'Onion skin',
-            isSelected: _onion,
-            icon: const Icon(Icons.layers_outlined),
-            selectedIcon: const Icon(Icons.layers),
-            onPressed: () => setState(() => _onion = !_onion),
-          ),
-          IconButton(
-            tooltip: _playing ? 'Pause' : 'Play',
-            icon: Icon(_playing ? Icons.pause : Icons.play_arrow),
-            onPressed: _togglePlay,
-          ),
-          PopupMenuButton<int>(
-            tooltip: 'Speed',
-            initialValue: _fps,
-            onSelected: (int value) {
-              setState(() => _fps = value);
-              if (_playing) {
-                _start();
-              }
-            },
-            itemBuilder: (_) => <PopupMenuEntry<int>>[
-              for (final int f in <int>[6, 8, 12, 15, 24])
-                PopupMenuItem<int>(value: f, child: Text('$f frames per second')),
-            ],
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 10),
-              child: Center(child: Text('$_fps fps')),
+      backgroundColor: Palette.black,
+      body: Stack(
+        children: <Widget>[
+          PageBackground(
+            child: SafeArea(
+              bottom: false,
+              child: Column(
+                children: <Widget>[
+                  if (!_hide) _topBar(),
+                  if (!_hide) _dock(),
+                  Expanded(child: _stage()),
+                  if (!_hide) _bottomArea(),
+                ],
+              ),
             ),
           ),
-          IconButton(
-            tooltip: 'Write code',
-            icon: const Icon(Icons.code),
-            onPressed: _openCode,
-          ),
-          IconButton(
-            tooltip: 'Save as GIF',
-            icon: const Icon(Icons.movie_creation_outlined),
-            onPressed: _busy ? null : _export,
-          ),
-        ],
-      ),
-      body: Column(
-        children: <Widget>[
-          Expanded(
-            child: Padding(
-              padding: const EdgeInsets.all(12),
-              child: Center(
-                child: AspectRatio(
-                  aspectRatio: 1,
-                  child: LayoutBuilder(
-                    builder: (BuildContext context, BoxConstraints constraints) {
-                      final Size size = Size(constraints.maxWidth, constraints.maxHeight);
-                      return Container(
-                        decoration: BoxDecoration(
-                          borderRadius: BorderRadius.circular(14),
-                          border: Border.all(color: theme.dividerColor),
-                        ),
-                        child: ClipRRect(
-                          borderRadius: BorderRadius.circular(13),
-                          child: GestureDetector(
-                            onTapDown: (TapDownDetails d) => _dot(d.localPosition, size),
-                            onPanStart: (DragStartDetails d) => _beginStroke(d.localPosition, size),
-                            onPanUpdate: (DragUpdateDetails d) => _extendStroke(d.localPosition, size),
-                            onPanEnd: (_) => _endStroke(),
-                            child: Stack(
-                              fit: StackFit.expand,
-                              children: <Widget>[
-                                CustomPaint(
-                                  painter: FramePainter(
-                                    frame: _frame,
-                                    previous: _index > 0 ? _frames[_index - 1] : null,
-                                    live: _live,
-                                    liveColor: _eraser ? Colors.white : _color,
-                                    liveWidth: _width,
-                                    showOnion: _onion && !_playing,
-                                  ),
-                                ),
-                                if (_frame.ops.isEmpty && _live == null && !_playing)
-                                  IgnorePointer(
-                                    child: Center(
-                                      child: Padding(
-                                        padding: const EdgeInsets.all(24),
-                                        child: Text(
-                                          'Draw here.\nOr tap </> to write code that draws every frame.',
-                                          textAlign: TextAlign.center,
-                                          style: TextStyle(
-                                            color: Colors.black.withValues(alpha: 0.35),
-                                            fontSize: 14,
-                                            height: 1.4,
-                                          ),
-                                        ),
-                                      ),
-                                    ),
-                                  ),
-                              ],
-                            ),
-                          ),
-                        ),
-                      );
-                    },
+          if (_hide)
+            Positioned(
+              top: 0,
+              right: 0,
+              child: SafeArea(
+                child: Padding(
+                  padding: const EdgeInsets.all(10),
+                  child: NeoIconButton(
+                    icon: Icons.visibility_outlined,
+                    onPressed: () => setState(() => _hide = false),
+                    tooltip: 'Show the tools',
                   ),
                 ),
               ),
             ),
-          ),
-          Timeline(
-            frames: _frames,
-            index: _index,
-            onSelect: (int i) => setState(() {
-              _index = i;
-              _undo.clear();
-            }),
-            onAdd: _addFrame,
-            onDuplicate: _duplicateFrame,
-            onDelete: _deleteFrame,
-          ),
-          _toolbar(theme),
+          if (_busy)
+            Positioned.fill(
+              child: ColoredBox(
+                color: Colors.black.withValues(alpha: 0.55),
+                child: Center(
+                  child: GlassPanel(
+                    padding: const EdgeInsets.all(26),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: <Widget>[
+                        const SizedBox(
+                          width: 34,
+                          height: 34,
+                          child: CircularProgressIndicator(strokeWidth: 3, color: Palette.cyan),
+                        ),
+                        const SizedBox(height: 16),
+                        Text(_busyLabel, style: const TextStyle(fontWeight: FontWeight.w600)),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ),
         ],
       ),
     );
   }
 
-  Widget _toolbar(ThemeData theme) {
-    return SafeArea(
-      top: false,
-      child: Container(
-        padding: const EdgeInsets.fromLTRB(12, 6, 12, 6),
-        decoration: BoxDecoration(
-          color: theme.colorScheme.surfaceContainerHighest.withValues(alpha: 0.35),
-          border: Border(top: BorderSide(color: theme.dividerColor.withValues(alpha: 0.5))),
+  Widget _topBar() {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(10, 6, 10, 2),
+      child: Row(
+        children: <Widget>[
+          NeoIconButton(
+            icon: Icons.close,
+            onPressed: () {
+              _stop();
+              Navigator.of(context).pop();
+            },
+            tooltip: 'Close the project',
+          ),
+          const Spacer(),
+          GestureDetector(
+            onTap: () => setState(() => _hide = true),
+            child: Column(
+              children: <Widget>[
+                Icon(Icons.crop_free, color: Colors.white.withValues(alpha: 0.85), size: 22),
+                const SizedBox(height: 3),
+                Text(
+                  'HIDE',
+                  style: TextStyle(
+                    fontSize: 9,
+                    fontWeight: FontWeight.w800,
+                    letterSpacing: 0.8,
+                    color: Colors.white.withValues(alpha: 0.7),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const Spacer(),
+          NeoIconButton(
+            icon: Icons.ios_share,
+            onPressed: _export,
+            badgeColor: Palette.pink,
+            size: 40,
+            tooltip: 'Save as GIF',
+          ),
+          const SizedBox(width: 8),
+          NeoIconButton(icon: Icons.more_vert, onPressed: _menu, size: 40),
+        ],
+      ),
+    );
+  }
+
+  Widget _dock() {
+    return SizedBox(
+      height: 66,
+      child: ListView(
+        scrollDirection: Axis.horizontal,
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+        children: <Widget>[
+          _dockTool(Tool.brush, Icons.brush, 'Brush'),
+          _dockTool(Tool.eraser, Icons.auto_fix_normal, 'Eraser'),
+          _dockTool(Tool.lasso, Icons.gesture, 'Lasso'),
+          _dockTool(Tool.bucket, Icons.format_color_fill, 'Bucket'),
+          _dockTool(Tool.text, Icons.title, 'Text'),
+          _dockTool(Tool.smudge, Icons.water_drop_outlined, 'Smudge'),
+          _dockTool(Tool.blur, Icons.blur_on, 'Blur'),
+          Padding(
+            padding: const EdgeInsets.only(left: 6),
+            child: NeoIconButton(
+              icon: Icons.more_horiz,
+              label: 'More',
+              onPressed: _more,
+              tooltip: 'More tools',
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _dockTool(Tool tool, IconData icon, String label) {
+    return Padding(
+      padding: const EdgeInsets.only(right: 8),
+      child: NeoIconButton(
+        icon: icon,
+        label: label,
+        selected: _tool == tool,
+        onPressed: () => setState(() {
+          _tool = tool;
+          _selection.clear();
+        }),
+      ),
+    );
+  }
+
+  Widget _stage() {
+    return LayoutBuilder(
+      builder: (BuildContext context, BoxConstraints c) {
+        final Size stage = Size(c.maxWidth, c.maxHeight);
+        final Rect paper = _paperRect(stage);
+        final bool showGuides = _tool == Tool.brush || _tool == Tool.eraser;
+        return Stack(
+          children: <Widget>[
+            Positioned.fill(
+              child: Listener(
+                behavior: HitTestBehavior.opaque,
+                onPointerDown: (PointerDownEvent e) => _pointerDown(e, stage),
+                onPointerMove: (PointerMoveEvent e) => _pointerMove(e, stage),
+                onPointerUp: (PointerEvent e) => _pointerUp(e, stage),
+                onPointerCancel: (PointerEvent e) => _pointerUp(e, stage),
+                child: Stack(
+                  children: <Widget>[
+                    Positioned.fill(
+                      child: GestureDetector(
+                        behavior: HitTestBehavior.opaque,
+                        onDoubleTap: () => setState(() {
+                          _zoom = 1;
+                          _pan = Offset.zero;
+                        }),
+                      ),
+                    ),
+                    Positioned.fromRect(
+                      rect: paper,
+                      child: IgnorePointer(
+                        child: Container(
+                          decoration: BoxDecoration(
+                            color: _paper,
+                            boxShadow: <BoxShadow>[
+                              BoxShadow(
+                                color: Colors.black.withValues(alpha: 0.6),
+                                blurRadius: 30,
+                                offset: const Offset(0, 14),
+                              ),
+                              BoxShadow(
+                                color: Palette.electric.withValues(alpha: 0.25),
+                                blurRadius: 40,
+                                spreadRadius: 2,
+                              ),
+                            ],
+                          ),
+                          child: CustomPaint(
+                            painter: FramePainter(
+                              frame: _frame,
+                              previous: _index > 0 ? _frames[_index - 1] : null,
+                              live: _live == null
+                                  ? null
+                                  : StrokeOp(
+                                      points: _live!,
+                                      color: _tool == Tool.eraser ? Colors.white : _color,
+                                      width: _width,
+                                      brush: _tool == Tool.eraser ? BrushType.brush : _brush,
+                                      alpha: _tool == Tool.eraser ? 1 : _alpha,
+                                      erase: _tool == Tool.eraser,
+                                    ),
+                              showOnion: _onion && !_playing,
+                              background: _paper,
+                              grid: _grid,
+                              lasso: _lasso,
+                              guide: _ruler && _live != null && _live!.length > 1 && showGuides
+                                  ? (_live!.first, _live!.last)
+                                  : null,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                    if (_rasterPath != null && _rasterPath!.length > 1)
+                      Positioned.fill(
+                        child: IgnorePointer(
+                          child: CustomPaint(
+                            painter: _BrushAreaPainter(
+                              points: _rasterPath!,
+                              rect: paper,
+                              radius: math.max(12, _width * 2.2) / kCanvasSize * paper.width,
+                            ),
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+            ),
+            if (!_hide)
+              Positioned(
+                right: 8,
+                top: 24,
+                child: GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onTap: () {},
+                  child: _rail(),
+                ),
+              ),
+            Positioned(
+              left: 12,
+              bottom: 12,
+              child: GestureDetector(
+                onTap: () => setState(() {
+                  _zoom = 1;
+                  _pan = Offset.zero;
+                }),
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                  decoration: BoxDecoration(
+                    color: Palette.black.withValues(alpha: 0.82),
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(color: Colors.white24),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: <Widget>[
+                      const Icon(Icons.zoom_in, size: 16, color: Palette.cyan),
+                      const SizedBox(width: 6),
+                      Text(
+                        '${(_zoom * 100).round()}%',
+                        style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+            if (_selection.isNotEmpty)
+              Positioned(
+                top: 12,
+                left: 0,
+                right: 0,
+                child: Center(child: _selectionBar()),
+              ),
+          ],
+        );
+      },
+    );
+  }
+
+  Widget _selectionBar() {
+    return GlassPanel(
+      radius: 18,
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          Text(
+            '${_selection.length} selected',
+            style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
+          ),
+          const SizedBox(width: 10),
+          _miniAction(Icons.delete_outline, 'Delete', _deleteSelection),
+          _miniAction(Icons.content_copy, 'Copy', () {
+            _clipboard = <DrawOp>[
+              for (int i = 0; i < _frame.ops.length; i++)
+                if (_selection.contains(i)) _frame.ops[i],
+            ];
+            _toast('Copied the selection.');
+          }),
+          _miniAction(Icons.close, 'Done', () => setState(() => _selection.clear())),
+        ],
+      ),
+    );
+  }
+
+  Widget _miniAction(IconData icon, String label, VoidCallback onTap) {
+    return TextButton.icon(
+      onPressed: onTap,
+      icon: Icon(icon, size: 16),
+      label: Text(label, style: const TextStyle(fontSize: 12)),
+      style: TextButton.styleFrom(foregroundColor: Colors.white),
+    );
+  }
+
+  Widget _rail() {
+    final String firstLabel = _tool == Tool.bucket
+        ? 'THRESH'
+        : (_tool == Tool.smudge || _tool == Tool.blur)
+            ? 'STRENGTH'
+            : 'BRUSH';
+    return Container(
+      padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 4),
+      decoration: BoxDecoration(
+        gradient: const LinearGradient(
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+          colors: <Color>[Color(0xF2121E38), Color(0xF2050A18)],
         ),
+        borderRadius: BorderRadius.circular(28),
+        border: Border.all(color: Colors.white.withValues(alpha: 0.18)),
+        boxShadow: <BoxShadow>[
+          BoxShadow(color: Colors.black.withValues(alpha: 0.5), blurRadius: 18, offset: const Offset(0, 8)),
+        ],
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          Row(
+            mainAxisSize: MainAxisSize.min,
+            children: <Widget>[
+              for (int i = 0; i < 3; i++)
+                Container(
+                  width: 3,
+                  height: 3,
+                  margin: const EdgeInsets.symmetric(horizontal: 1.5, vertical: 3),
+                  decoration: const BoxDecoration(color: Colors.white54, shape: BoxShape.circle),
+                ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          _railItem(
+            icon: _tool == Tool.bucket
+                ? Icons.opacity
+                : (_tool == Tool.smudge || _tool == Tool.blur)
+                    ? Icons.tune
+                    : _tool == Tool.eraser
+                        ? Icons.blur_linear
+                        : Icons.format_paint,
+            label: firstLabel,
+            onTap: _tool == Tool.bucket || _tool == Tool.smudge || _tool == Tool.blur
+                ? _openStrength
+                : _openBrushes,
+          ),
+          _railItem(icon: Icons.circle_outlined, label: 'SIZE', onTap: _openSize),
+          _railColor(),
+          Container(
+            width: 26,
+            height: 1,
+            margin: const EdgeInsets.symmetric(vertical: 6),
+            color: Colors.white24,
+          ),
+          _railItem(
+            icon: Icons.straighten,
+            label: 'RULER',
+            active: _ruler,
+            onTap: () => setState(() => _ruler = !_ruler),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _railItem({
+    required IconData icon,
+    required String label,
+    required VoidCallback onTap,
+    bool active = false,
+  }) {
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(14),
+      child: SizedBox(
+        width: 56,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: 8),
+          child: Column(
+            children: <Widget>[
+              Icon(icon, size: 22, color: active ? Palette.cyan : Colors.white.withValues(alpha: 0.9)),
+              const SizedBox(height: 4),
+              Text(
+                label,
+                textAlign: TextAlign.center,
+                style: TextStyle(
+                  fontSize: 8.2,
+                  height: 1.1,
+                  fontWeight: FontWeight.w800,
+                  letterSpacing: 0.3,
+                  color: active ? Palette.cyan : Colors.white.withValues(alpha: 0.72),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _railColor() {
+    return InkWell(
+      onTap: _openColors,
+      borderRadius: BorderRadius.circular(14),
+      child: SizedBox(
+        width: 56,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: 8),
+          child: Column(
+            children: <Widget>[
+              Container(
+                width: 26,
+                height: 26,
+                decoration: BoxDecoration(
+                  color: _color,
+                  borderRadius: BorderRadius.circular(7),
+                  border: Border.all(color: Colors.white54),
+                  boxShadow: <BoxShadow>[
+                    BoxShadow(color: Colors.black.withValues(alpha: 0.5), offset: const Offset(0, 2), blurRadius: 4),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 4),
+              Text(
+                'COLOR',
+                style: TextStyle(
+                  fontSize: 8.2,
+                  fontWeight: FontWeight.w800,
+                  letterSpacing: 0.3,
+                  color: Colors.white.withValues(alpha: 0.72),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _bottomArea() {
+    return Container(
+      decoration: BoxDecoration(
+        gradient: LinearGradient(
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+          colors: <Color>[
+            Colors.transparent,
+            Palette.black.withValues(alpha: 0.75),
+            Palette.black,
+          ],
+        ),
+      ),
+      child: SafeArea(
+        top: false,
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: <Widget>[
-            SizedBox(
-              height: 40,
-              child: ListView(
-                scrollDirection: Axis.horizontal,
+            Timeline(
+              frames: _frames,
+              index: _index,
+              playing: _playing,
+              onSelect: (int i) => setState(() {
+                _index = i;
+                _selection.clear();
+              }),
+              onAdd: _addFrame,
+              onPlay: _togglePlay,
+              onPrev: () => setState(() => _index = (_index - 1 + _frames.length) % _frames.length),
+              onNext: () => setState(() => _index = (_index + 1) % _frames.length),
+              onLongPress: (int i) => _frameMenu(i),
+            ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(6, 0, 6, 4),
+              child: Row(
                 children: <Widget>[
-                  for (final Color c in _palette) _swatch(theme, c),
+                  Expanded(
+                    child: ActionTile(
+                      icon: Icons.music_note,
+                      label: 'AUDIO',
+                      onTap: () => _toast('Sound comes in a later version.'),
+                    ),
+                  ),
+                  Expanded(
+                    child: ActionTile(
+                      icon: Icons.undo,
+                      label: 'UNDO',
+                      onTap: _undo.isEmpty ? null : _undoEdit,
+                    ),
+                  ),
+                  Expanded(
+                    child: ActionTile(
+                      icon: Icons.redo,
+                      label: 'REDO',
+                      onTap: _redo.isEmpty ? null : _redoEdit,
+                    ),
+                  ),
+                  Expanded(
+                    child: ActionTile(
+                      icon: Icons.content_copy,
+                      label: 'COPY',
+                      onTap: _copyFrame,
+                    ),
+                  ),
+                  Expanded(
+                    child: ActionTile(
+                      icon: Icons.content_paste,
+                      label: 'PASTE',
+                      onTap: _pasteFrame,
+                    ),
+                  ),
+                  Expanded(
+                    child: ActionTile(
+                      icon: Icons.layers_outlined,
+                      label: 'LAYER',
+                      onTap: _framesSheet,
+                    ),
+                  ),
                 ],
               ),
-            ),
-            Row(
-              children: <Widget>[
-                Icon(Icons.brush, size: 18, color: theme.colorScheme.onSurface.withValues(alpha: 0.6)),
-                Expanded(
-                  child: Slider(
-                    value: _width,
-                    min: 1,
-                    max: 40,
-                    onChanged: (double v) => setState(() => _width = v),
-                  ),
-                ),
-                IconButton(
-                  tooltip: 'Eraser',
-                  isSelected: _eraser,
-                  icon: const Icon(Icons.auto_fix_normal),
-                  selectedIcon: const Icon(Icons.auto_fix_high),
-                  onPressed: () => setState(() => _eraser = !_eraser),
-                ),
-                IconButton(
-                  tooltip: 'Undo',
-                  icon: const Icon(Icons.undo),
-                  onPressed: _undoStroke,
-                ),
-                IconButton(
-                  tooltip: 'Clear frame',
-                  icon: const Icon(Icons.delete_sweep_outlined),
-                  onPressed: _clearFrame,
-                ),
-              ],
             ),
           ],
         ),
@@ -459,26 +1276,431 @@ class _EditorScreenState extends State<EditorScreen> {
     );
   }
 
-  Widget _swatch(ThemeData theme, Color c) {
-    final bool selected = _color == c && !_eraser;
-    return GestureDetector(
-      onTap: () => setState(() {
-        _color = c;
-        _eraser = false;
-      }),
-      child: Container(
-        margin: const EdgeInsets.only(right: 8),
-        width: 32,
-        height: 32,
-        decoration: BoxDecoration(
-          color: c,
-          shape: BoxShape.circle,
-          border: Border.all(
-            color: selected ? theme.colorScheme.primary : Colors.white24,
-            width: selected ? 3 : 1,
-          ),
+  // ---------------------------------------------------------------------------
+  // Sheets and menus
+  // ---------------------------------------------------------------------------
+
+  void _more() => _menu();
+
+  void _menu() {
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: const Color(0xFF0A1224),
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(26)),
+      ),
+      builder: (BuildContext context) {
+        return StatefulBuilder(
+          builder: (BuildContext context, StateSetter setSheet) {
+            Widget row(IconData icon, String label, {VoidCallback? onTap, Widget? trailing, String? note}) {
+              return ListTile(
+                leading: Icon(icon, color: Colors.white.withValues(alpha: 0.85)),
+                title: Text(label, style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600)),
+                subtitle: note == null ? null : Text(note, style: const TextStyle(fontSize: 11.5)),
+                trailing: trailing ?? const Icon(Icons.chevron_right, color: Colors.white38),
+                onTap: onTap,
+              );
+            }
+
+            return SafeArea(
+              child: SingleChildScrollView(
+                padding: const EdgeInsets.only(bottom: 16),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: <Widget>[
+                    const SizedBox(height: 10),
+                    Container(
+                      width: 40,
+                      height: 4,
+                      decoration: BoxDecoration(
+                        color: Colors.white24,
+                        borderRadius: BorderRadius.circular(4),
+                      ),
+                    ),
+                    const SizedBox(height: 6),
+                    row(Icons.edit_outlined, 'Project settings', onTap: () {
+                      Navigator.of(context).pop();
+                      _projectSettings();
+                    }),
+                    row(Icons.grid_view, 'Frames viewer', onTap: () {
+                      Navigator.of(context).pop();
+                      _framesSheet();
+                    }),
+                    row(
+                      Icons.layers_outlined,
+                      'Onion skin',
+                      trailing: NeoSwitch(
+                        value: _onion,
+                        onChanged: (bool v) {
+                          setState(() => _onion = v);
+                          setSheet(() {});
+                        },
+                      ),
+                      onTap: () {
+                        setState(() => _onion = !_onion);
+                        setSheet(() {});
+                      },
+                    ),
+                    row(
+                      Icons.grid_4x4,
+                      'Grid',
+                      trailing: NeoSwitch(
+                        value: _grid,
+                        onChanged: (bool v) {
+                          setState(() => _grid = v);
+                          setSheet(() {});
+                        },
+                      ),
+                      onTap: () {
+                        setState(() => _grid = !_grid);
+                        setSheet(() {});
+                      },
+                    ),
+                    row(Icons.auto_fix_high, 'Magic cut (clear frame)', onTap: () {
+                      Navigator.of(context).pop();
+                      _clearFrame();
+                    }),
+                    row(Icons.image_outlined, 'Add image', note: 'Comes in a later version.', onTap: () {
+                      Navigator.of(context).pop();
+                      _toast('Adding images comes later.');
+                    }),
+                    row(Icons.videocam_outlined, 'Add video', note: 'Comes in a later version.', onTap: () {
+                      Navigator.of(context).pop();
+                      _toast('Adding video comes later.');
+                    }),
+                    row(Icons.code, 'Write code', onTap: () {
+                      Navigator.of(context).pop();
+                      _openCode();
+                    }),
+                    const SizedBox(height: 8),
+                    Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 18),
+                      child: NeoButton(
+                        onPressed: () {
+                          Navigator.of(context).pop();
+                          _export();
+                        },
+                        width: double.infinity,
+                        height: 52,
+                        radius: 26,
+                        gradient: Palette.hot,
+                        child: const Text(
+                          'MAKE MOVIE',
+                          style: TextStyle(
+                            fontWeight: FontWeight.w900,
+                            letterSpacing: 1.6,
+                            color: Colors.white,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            );
+          },
+        );
+      },
+    );
+  }
+
+  void _frameMenu(int i) {
+    showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: const Color(0xFF0A1224),
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+      ),
+      builder: (BuildContext context) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: <Widget>[
+            const SizedBox(height: 10),
+            ListTile(
+              leading: const Icon(Icons.copy_all, color: Palette.cyan),
+              title: const Text('Duplicate frame'),
+              onTap: () {
+                Navigator.of(context).pop();
+                setState(() => _index = i);
+                _duplicateFrame();
+              },
+            ),
+            ListTile(
+              leading: const Icon(Icons.delete_outline, color: Palette.pink),
+              title: const Text('Delete frame'),
+              onTap: () {
+                Navigator.of(context).pop();
+                setState(() => _index = i);
+                _deleteFrame();
+              },
+            ),
+            ListTile(
+              leading: const Icon(Icons.cleaning_services_outlined, color: Colors.white70),
+              title: const Text('Clear the frame'),
+              onTap: () {
+                Navigator.of(context).pop();
+                setState(() => _index = i);
+                _clearFrame();
+              },
+            ),
+            const SizedBox(height: 10),
+          ],
         ),
       ),
     );
   }
+
+  void _framesSheet() {
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: const Color(0xFF0A1224),
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(26)),
+      ),
+      builder: (BuildContext context) {
+        return StatefulBuilder(
+          builder: (BuildContext context, StateSetter setSheet) {
+            return SafeArea(
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(16, 14, 16, 16),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: <Widget>[
+                    Row(
+                      children: <Widget>[
+                        const SheetTitle('Frames'),
+                        const Spacer(),
+                        Text(
+                          '${_frames.length} frames',
+                          style: const TextStyle(color: Colors.white54, fontSize: 12),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 12),
+                    SizedBox(
+                      height: 108,
+                      child: ListView.builder(
+                        scrollDirection: Axis.horizontal,
+                        itemCount: _frames.length,
+                        itemBuilder: (BuildContext context, int i) => GestureDetector(
+                          onTap: () {
+                            setState(() => _index = i);
+                            setSheet(() {});
+                          },
+                          child: Container(
+                            margin: const EdgeInsets.only(right: 8),
+                            padding: const EdgeInsets.all(3),
+                            decoration: BoxDecoration(
+                              borderRadius: BorderRadius.circular(12),
+                              border: Border.all(
+                                color: i == _index ? Palette.cyan : Colors.white24,
+                                width: i == _index ? 2 : 1,
+                              ),
+                            ),
+                            child: FrameThumb(frame: _frames[i], boxSize: 96, radius: 9),
+                          ),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    Row(
+                      children: <Widget>[
+                        Expanded(
+                          child: NeoButton(
+                            onPressed: _addFrame,
+                            height: 44,
+                            child: const Text('Add frame', style: TextStyle(fontWeight: FontWeight.w700)),
+                          ),
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: NeoButton(
+                            onPressed: _duplicateFrame,
+                            height: 44,
+                            gradient: Palette.panel,
+                            child: const Text('Duplicate', style: TextStyle(fontWeight: FontWeight.w700)),
+                          ),
+                        ),
+                        const SizedBox(width: 10),
+                        NeoIconButton(icon: Icons.delete_outline, onPressed: _deleteFrame),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+            );
+          },
+        );
+      },
+    );
+  }
+
+  void _projectSettings() {
+    showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: const Color(0xFF0A1224),
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(26)),
+      ),
+      builder: (BuildContext context) {
+        return StatefulBuilder(
+          builder: (BuildContext context, StateSetter setSheet) {
+            return SafeArea(
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(22, 18, 22, 22),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: <Widget>[
+                    const SheetTitle('Project settings'),
+                    const SizedBox(height: 16),
+                    _settingRow(
+                      'Frames per second',
+                      '$_fps FPS',
+                      () {
+                        const List<int> values = <int>[6, 8, 12, 15, 24];
+                        final int next = values[(values.indexOf(_fps) + 1) % values.length];
+                        setState(() {
+                          _fps = next;
+                          widget.project.fps = next;
+                        });
+                        setSheet(() {});
+                      },
+                    ),
+                    _settingRow(
+                      'Canvas size',
+                      widget.project.pixels == 1080 ? '1080p' : '720p',
+                      () {
+                        setState(() {
+                          widget.project.pixels = widget.project.pixels == 720 ? 1080 : 720;
+                        });
+                        setSheet(() {});
+                      },
+                    ),
+                    _settingRow(
+                      'Background',
+                      _paperName(),
+                      () {
+                        const List<Color> options = <Color>[
+                          Color(0xFFFFFFFF),
+                          Color(0xFFF6F1E4),
+                          Color(0xFF0B1226),
+                        ];
+                        final int i = options.indexOf(_paper);
+                        final Color next = options[(i + 1) % options.length];
+                        setState(() {
+                          _paper = next;
+                          widget.project.background = next;
+                        });
+                        setSheet(() {});
+                      },
+                    ),
+                    const SizedBox(height: 10),
+                    Text(
+                      '${_frames.length} frames',
+                      style: const TextStyle(color: Colors.white54, fontSize: 12),
+                    ),
+                  ],
+                ),
+              ),
+            );
+          },
+        );
+      },
+    );
+  }
+
+  String _paperName() {
+    if (_paper.a < 0.5 || _paper.r < 0.2) return 'Night';
+    if (_paper.r > 0.98 && _paper.g > 0.98) return 'White';
+    return 'Cream';
+  }
+
+  Widget _settingRow(String label, String value, VoidCallback onTap) {
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(12),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 12),
+        child: Row(
+          children: <Widget>[
+            Text(label, style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600)),
+            const Spacer(),
+            Text(value, style: const TextStyle(fontWeight: FontWeight.w800, color: Palette.cyan)),
+            const SizedBox(width: 4),
+            const Icon(Icons.chevron_right, size: 20, color: Colors.white54),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// Shows the area the smudge and blur tools will change.
+class _BrushAreaPainter extends CustomPainter {
+  const _BrushAreaPainter({required this.points, required this.rect, required this.radius});
+
+  final List<Offset> points;
+  final Rect rect;
+  final double radius;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final Path path = Path();
+    for (int i = 0; i < points.length; i++) {
+      final Offset p = rect.topLeft + points[i] / kCanvasSize * rect.width;
+      if (i == 0) {
+        path.moveTo(p.dx, p.dy);
+      } else {
+        path.lineTo(p.dx, p.dy);
+      }
+    }
+    canvas.drawPath(
+      path,
+      Paint()
+        ..color = Palette.cyan.withValues(alpha: 0.35)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = radius * 2
+        ..strokeCap = StrokeCap.round
+        ..strokeJoin = StrokeJoin.round,
+    );
+  }
+
+  @override
+  bool shouldRepaint(covariant _BrushAreaPainter old) => true;
+}
+
+/// Draws one sample stroke for the brush picker.
+class _StrokePreviewPainter extends CustomPainter {
+  const _StrokePreviewPainter({required this.color, required this.brush, required this.width});
+
+  final Color color;
+  final BrushType brush;
+  final double width;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    const double unitHeight = 300;
+    final double s = size.height / unitHeight;
+    final double maxX = size.width / s;
+    final List<Offset> pts = <Offset>[];
+    for (double x = 0; x <= maxX; x += maxX / 24) {
+      pts.add(Offset(x, unitHeight / 2 + math.sin((x / maxX) * math.pi * 2) * 55));
+    }
+    canvas.save();
+    canvas.scale(s);
+    StrokeOp(
+      points: pts,
+      color: color,
+      width: width.clamp(3, 16),
+      brush: brush,
+    ).paint(canvas, const Size(1000, 1000));
+    canvas.restore();
+  }
+
+  @override
+  bool shouldRepaint(covariant _StrokePreviewPainter old) => true;
 }
