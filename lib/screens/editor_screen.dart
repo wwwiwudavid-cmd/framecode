@@ -116,10 +116,6 @@ class _EditorScreenState extends State<EditorScreen> {
     super.dispose();
   }
 
-  // ---------------------------------------------------------------------------
-  // Playback
-  // ---------------------------------------------------------------------------
-
   void _togglePlay() {
     if (_playing) {
       _stop();
@@ -147,10 +143,6 @@ class _EditorScreenState extends State<EditorScreen> {
     if (mounted) setState(() => _playing = false);
   }
 
-  // ---------------------------------------------------------------------------
-  // Stage geometry
-  // ---------------------------------------------------------------------------
-
   Rect _paperRect(Size stage) {
     final double base = math.min(stage.width, stage.height) * 0.94;
     final double side = base * _zoom;
@@ -171,10 +163,6 @@ class _EditorScreenState extends State<EditorScreen> {
       (local.dy - r.top) / r.width * kCanvasSize,
     );
   }
-
-  // ---------------------------------------------------------------------------
-  // Pointers: one finger draws, two fingers zoom and pan
-  // ---------------------------------------------------------------------------
 
   void _pointerDown(PointerDownEvent e, Size stage) {
     _pointers[e.pointer] = e.localPosition;
@@ -243,10 +231,6 @@ class _EditorScreenState extends State<EditorScreen> {
       _pan = focal - center - startRel * (nextZoom / _pinchStartZoom);
     });
   }
-
-  // ---------------------------------------------------------------------------
-  // Drawing
-  // ---------------------------------------------------------------------------
 
   void _pushUndo() {
     _undo.add(_Snap(List<DrawOp>.of(_frame.ops), _frame.base));
@@ -422,7 +406,6 @@ class _EditorScreenState extends State<EditorScreen> {
       if (!_selection.contains(i)) continue;
       if (_frame.ops[i].anchors.any((Offset a) => (a - p).distance < 40)) return true;
     }
-    // Also allow a drag from the middle of the selected shapes.
     final List<Offset> anchors = <Offset>[
       for (int i = 0; i < _frame.ops.length; i++)
         if (_selection.contains(i)) ..._frame.ops[i].anchors,
@@ -430,10 +413,6 @@ class _EditorScreenState extends State<EditorScreen> {
     if (anchors.length < 3) return false;
     return _inside(p, anchors);
   }
-
-  // ---------------------------------------------------------------------------
-  // Raster tools
-  // ---------------------------------------------------------------------------
 
   Future<void> _rasterize(
     Future<ui.Image> Function(ui.Image base) work, {
@@ -504,10 +483,6 @@ class _EditorScreenState extends State<EditorScreen> {
     }
   }
 
-  // ---------------------------------------------------------------------------
-  // Text
-  // ---------------------------------------------------------------------------
-
   Future<void> _askText(Offset at) async {
     final TextEditingController controller = TextEditingController();
     final String? text = await showDialog<String>(
@@ -537,10 +512,6 @@ class _EditorScreenState extends State<EditorScreen> {
       _frame.ops.add(TextOp(at, text.trim(), 64, _color));
     });
   }
-
-  // ---------------------------------------------------------------------------
-  // Undo, redo, clipboard
-  // ---------------------------------------------------------------------------
 
   void _undoEdit() {
     if (_undo.isEmpty) return;
@@ -600,10 +571,6 @@ class _EditorScreenState extends State<EditorScreen> {
     });
   }
 
-  // ---------------------------------------------------------------------------
-  // Frames
-  // ---------------------------------------------------------------------------
-
   void _addFrame() {
     _pushUndo();
     setState(() {
@@ -643,10 +610,6 @@ class _EditorScreenState extends State<EditorScreen> {
       _selection.clear();
     });
   }
-
-  // ---------------------------------------------------------------------------
-  // Code and export
-  // ---------------------------------------------------------------------------
 
   Future<void> _openCode() async {
     if (_playing) _stop();
@@ -716,10 +679,6 @@ class _EditorScreenState extends State<EditorScreen> {
         ),
       );
   }
-
-  // ---------------------------------------------------------------------------
-  // UI
-  // ---------------------------------------------------------------------------
 
   @override
   Widget build(BuildContext context) {
@@ -1276,10 +1235,6 @@ class _EditorScreenState extends State<EditorScreen> {
     );
   }
 
-  // ---------------------------------------------------------------------------
-  // Sheets and menus
-  // ---------------------------------------------------------------------------
-
   void _more() => _menu();
 
   void _menu() {
@@ -1394,6 +1349,289 @@ class _EditorScreenState extends State<EditorScreen> {
                           ),
                         ),
                       ),
+                    ),
+                  ],
+                ),
+              ),
+            );
+          },
+        );
+      },
+    );
+  }
+
+  Future<void> _openBrushes() async {
+    await showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: const Color(0xFF0A1224),
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(26)),
+      ),
+      builder: (BuildContext context) {
+        return StatefulBuilder(
+          builder: (BuildContext context, StateSetter setSheet) {
+            return SafeArea(
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(18, 16, 18, 18),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: <Widget>[
+                    const SheetTitle('Brushes'),
+                    const SizedBox(height: 4),
+                    Text(
+                      'Smooth strokes, no cracks. Pick the feel you want.',
+                      style: TextStyle(fontSize: 12.5, color: Colors.white.withValues(alpha: 0.6)),
+                    ),
+                    const SizedBox(height: 10),
+                    for (final BrushType type in BrushType.values)
+                      InkWell(
+                        onTap: () {
+                          setState(() => _brush = type);
+                          setSheet(() {});
+                          Navigator.of(context).pop();
+                        },
+                        child: Container(
+                          height: 62,
+                          margin: const EdgeInsets.only(bottom: 6),
+                          padding: const EdgeInsets.symmetric(horizontal: 12),
+                          decoration: BoxDecoration(
+                            color: _brush == type
+                                ? Palette.electric.withValues(alpha: 0.18)
+                                : Colors.white.withValues(alpha: 0.03),
+                            borderRadius: BorderRadius.circular(14),
+                            border: Border.all(
+                              color: _brush == type ? Palette.cyan : Colors.white.withValues(alpha: 0.08),
+                            ),
+                          ),
+                          child: Row(
+                            children: <Widget>[
+                              SizedBox(
+                                width: 170,
+                                child: CustomPaint(
+                                  painter: _StrokePreviewPainter(
+                                    color: _color,
+                                    brush: type,
+                                    width: _width,
+                                  ),
+                                ),
+                              ),
+                              const Spacer(),
+                              Text(
+                                type.label,
+                                style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w700),
+                              ),
+                              const SizedBox(width: 4),
+                              Icon(
+                                _brush == type ? Icons.check_circle : Icons.chevron_right,
+                                size: 18,
+                                color: _brush == type ? Palette.cyan : Colors.white38,
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+            );
+          },
+        );
+      },
+    );
+  }
+
+  Future<void> _openSize() async {
+    await showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: const Color(0xFF0A1224),
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(26)),
+      ),
+      builder: (BuildContext context) {
+        return StatefulBuilder(
+          builder: (BuildContext context, StateSetter setSheet) {
+            return SafeArea(
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(22, 18, 22, 24),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: <Widget>[
+                    const SheetTitle('Size'),
+                    const SizedBox(height: 16),
+                    Center(
+                      child: Container(
+                        width: math.max(10, _width),
+                        height: math.max(10, _width),
+                        decoration: BoxDecoration(
+                          color: _tool == Tool.eraser ? Colors.white : _color,
+                          shape: BoxShape.circle,
+                          boxShadow: <BoxShadow>[
+                            BoxShadow(
+                              color: Palette.cyan.withValues(alpha: 0.4),
+                              blurRadius: 18,
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 16),
+                    Slider(
+                      value: _width,
+                      min: 2,
+                      max: 80,
+                      activeColor: Palette.cyan,
+                      onChanged: (double v) {
+                        setState(() => _width = v);
+                        setSheet(() {});
+                      },
+                    ),
+                    Text(
+                      '${_width.round()} px',
+                      style: const TextStyle(fontWeight: FontWeight.w700),
+                    ),
+                    const SizedBox(height: 6),
+                    Wrap(
+                      spacing: 8,
+                      children: <Widget>[
+                        for (final double s in <double>[4, 10, 20, 40, 60])
+                          ActionChip(
+                            label: Text('${s.round()}'),
+                            onPressed: () {
+                              setState(() => _width = s);
+                              setSheet(() {});
+                            },
+                          ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+            );
+          },
+        );
+      },
+    );
+  }
+
+  Future<void> _openStrength() async {
+    final bool isFill = _tool == Tool.bucket;
+    await showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: const Color(0xFF0A1224),
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(26)),
+      ),
+      builder: (BuildContext context) {
+        return StatefulBuilder(
+          builder: (BuildContext context, StateSetter setSheet) {
+            return SafeArea(
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(22, 18, 22, 24),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: <Widget>[
+                    SheetTitle(isFill ? 'Fill tightness' : 'Strength'),
+                    const SizedBox(height: 6),
+                    Text(
+                      isFill
+                          ? 'How close the colors must be before the bucket spreads.'
+                          : 'How much the tool moves the paint under your finger.',
+                      style: TextStyle(fontSize: 12.5, color: Colors.white.withValues(alpha: 0.6)),
+                    ),
+                    const SizedBox(height: 14),
+                    Slider(
+                      value: _strength,
+                      min: 0.1,
+                      max: 0.95,
+                      activeColor: Palette.cyan,
+                      onChanged: (double v) {
+                        setState(() => _strength = v);
+                        setSheet(() {});
+                      },
+                    ),
+                    Text('${(_strength * 100).round()}%', style: const TextStyle(fontWeight: FontWeight.w700)),
+                  ],
+                ),
+              ),
+            );
+          },
+        );
+      },
+    );
+  }
+
+  Future<void> _openColors() async {
+    await showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: const Color(0xFF0A1224),
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(26)),
+      ),
+      builder: (BuildContext context) {
+        return StatefulBuilder(
+          builder: (BuildContext context, StateSetter setSheet) {
+            return SafeArea(
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(20, 18, 20, 24),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: <Widget>[
+                    const SheetTitle('Color'),
+                    const SizedBox(height: 14),
+                    Wrap(
+                      spacing: 10,
+                      runSpacing: 10,
+                      children: <Widget>[
+                        for (final Color c in _palette)
+                          GestureDetector(
+                            onTap: () {
+                              setState(() => _color = c);
+                              setSheet(() {});
+                            },
+                            child: Container(
+                              width: 42,
+                              height: 42,
+                              decoration: BoxDecoration(
+                                color: c,
+                                borderRadius: BorderRadius.circular(12),
+                                border: Border.all(
+                                  color: _color == c ? Palette.cyan : Colors.white24,
+                                  width: _color == c ? 3 : 1,
+                                ),
+                                boxShadow: <BoxShadow>[
+                                  BoxShadow(
+                                    color: Colors.black.withValues(alpha: 0.45),
+                                    offset: const Offset(0, 3),
+                                    blurRadius: 6,
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                      ],
+                    ),
+                    const SizedBox(height: 18),
+                    Row(
+                      children: <Widget>[
+                        const Text('Opacity', style: TextStyle(fontWeight: FontWeight.w700)),
+                        Expanded(
+                          child: Slider(
+                            value: _alpha,
+                            min: 0.1,
+                            max: 1,
+                            activeColor: Palette.cyan,
+                            onChanged: (double v) {
+                              setState(() => _alpha = v);
+                              setSheet(() {});
+                            },
+                          ),
+                        ),
+                        Text('${(_alpha * 100).round()}%'),
+                      ],
                     ),
                   ],
                 ),
