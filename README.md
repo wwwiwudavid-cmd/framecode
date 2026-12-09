@@ -37,6 +37,27 @@ flutter build web        # Web
 flutter build linux      # Linux desktop
 ```
 
+## Get an APK without a build setup
+
+GitHub can build the APK for you. You do not need Android Studio for this.
+
+1. Open the **Actions** tab of this repository.
+2. Click **Build Android APK** on the left.
+3. Click **Run workflow**, then wait about 5 minutes.
+4. Open the finished run and download **framecode-apk** at the bottom.
+
+The zip holds three files. Pick the one for the phone:
+
+| File | Phone |
+| --- | --- |
+| `app-armeabi-v7a-release.apk` | older 32-bit phones |
+| `app-arm64-v8a-release.apk` | most phones made since 2017 |
+| `app-x86_64-release.apk` | emulators and some tablets |
+
+The APK is unsigned for the store, so Android asks you to allow installs
+from the app you download it with. The workflow file is
+`.github/workflows/android.yml`.
+
 ## The code language
 
 The canvas is 1000 by 1000. `x` goes right, `y` goes down. Angles are in degrees.
@@ -97,6 +118,8 @@ lib/
   engine/exporter.dart      builds the GIF
   screens/                  home, editor, code
   widgets/                  canvas and timeline
+.github/workflows/
+  android.yml               builds the APKs on GitHub
 test/
   script_engine_test.dart   tests for the language
 ```
