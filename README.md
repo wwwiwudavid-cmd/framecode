@@ -2,7 +2,7 @@
 
 Draw animations by hand, or write short code that draws every frame for you.
 
-FrameCode is a Flutter app for phones, tablets and desktop. It works like a flip book:
+FrameCode is a Flutter app for phones and tablets. It works like a flip book:
 you draw on a canvas, add frames, and play them back. It also has a small code
 window. You write a few lines, and the app builds the whole animation frame by frame.
 
@@ -11,11 +11,42 @@ lag the canvas.
 
 ## What it does
 
-- **Draw**: brush, eraser, 11 colors, line width, undo, clear frame.
+- **Draw**: smooth strokes with no cracks, six brushes (brush, pencil, crayon,
+  marker, pen, airbrush), eraser, colors, opacity and line size.
+- **Give it shape**: lasso select, paint bucket, text and a ruler that keeps
+  lines straight.
+- **Soft tools**: smudge pulls the paint under your finger, and blur softens it.
+- **Zoom**: pinch with two fingers to zoom up to 8x and pan the canvas, for fine
+  detail. Double tap to go back to 100%.
 - **Frames**: add, duplicate and delete frames. Onion skin shows the frame before.
+  A grid can help with placement.
 - **Play**: 6, 8, 12, 15 or 24 frames per second.
 - **Code**: a small language that draws shapes, lines and text, with loops and math.
 - **Save**: export the timeline as an animated GIF and share it.
+
+The canvas is white inside, and the area around it is a black and blue gradient,
+so you always know where you can draw.
+
+## Get an APK without a build setup
+
+GitHub can build the APK for you. You do not need Android Studio for this.
+
+1. Open the **Actions** tab of this repository.
+2. Click **Build Android APK** on the left.
+3. Click **Run workflow**, then wait about 5 minutes.
+4. Open the finished run and download **framecode-apk** at the bottom.
+
+The zip holds three files. Pick the one for the phone:
+
+| File | Phone |
+| --- | --- |
+| `app-armeabi-v7a-release.apk` | older 32-bit phones |
+| `app-arm64-v8a-release.apk` | most phones made since 2017 |
+| `app-x86_64-release.apk` | emulators and some tablets |
+
+The APK is not signed for the store, so Android asks you to allow installs
+from the app you download it with. The workflow file is
+`.github/workflows/android.yml`.
 
 ## Run it
 
@@ -36,27 +67,6 @@ flutter build ios        # iOS (needs a Mac)
 flutter build web        # Web
 flutter build linux      # Linux desktop
 ```
-
-## Get an APK without a build setup
-
-GitHub can build the APK for you. You do not need Android Studio for this.
-
-1. Open the **Actions** tab of this repository.
-2. Click **Build Android APK** on the left.
-3. Click **Run workflow**, then wait about 5 minutes.
-4. Open the finished run and download **framecode-apk** at the bottom.
-
-The zip holds three files. Pick the one for the phone:
-
-| File | Phone |
-| --- | --- |
-| `app-armeabi-v7a-release.apk` | older 32-bit phones |
-| `app-arm64-v8a-release.apk` | most phones made since 2017 |
-| `app-x86_64-release.apk` | emulators and some tablets |
-
-The APK is unsigned for the store, so Android asks you to allow installs
-from the app you download it with. The workflow file is
-`.github/workflows/android.yml`.
 
 ## The code language
 
@@ -110,13 +120,16 @@ for i = 0 to 23 {
 
 ```text
 lib/
-  main.dart                 app entry
+  main.dart                 app entry and theme
   samples.dart              ready-made scripts
+  ui/kit.dart               colors, gradients, 3D buttons, panels
   models/frame.dart         draw operations and frames
+  models/project.dart       projects for the home screen
   engine/script_engine.dart the language: lexer, parser, interpreter
   engine/renderer.dart      paints a frame
+  engine/raster_tools.dart  bucket, smudge and blur on pixels
   engine/exporter.dart      builds the GIF
-  screens/                  home, editor, code
+  screens/                  home, create, editor, code
   widgets/                  canvas and timeline
 .github/workflows/
   android.yml               builds the APKs on GitHub
@@ -127,9 +140,11 @@ test/
 ## Limits
 
 - Up to 600 frames per animation.
-- The GIF is 720 by 720 pixels.
+- The GIF is 720 or 1080 pixels wide.
 - GIF export needs a phone or a desktop. The web build cannot write a file yet.
-- Projects are not saved between app restarts yet.
+- Projects live in memory. They are lost when the app closes.
+- Adding images and video, and sound, are not in this version.
+- The app has not been tried on a real phone yet.
 
 ## License
 
