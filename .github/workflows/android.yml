@@ -43,6 +43,21 @@ jobs:
           flutter create --platforms=android --org com.framecode --project-name framecode /tmp/scaffold
           cp -r /tmp/scaffold/android ./android
 
+      - name: Let the app save in Movies/FrameCode
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path('android/app/src/main/AndroidManifest.xml')
+          s = p.read_text()
+          perms = '''
+          <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="29" />
+          <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />
+          <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />
+          '''
+          i = s.find('>')
+          p.write_text(s[:i+1] + perms + s[i+1:])
+          PY
+
       - name: Build the APKs
         run: flutter build apk --release --split-per-abi
 
