@@ -17,6 +17,7 @@ class FramePainter extends CustomPainter {
     this.lasso,
     this.selected = const <int>{},
     this.guide,
+    this.preview,
   });
 
   final Frame frame;
@@ -29,6 +30,9 @@ class FramePainter extends CustomPainter {
   final Set<int> selected;
   final (Offset, Offset)? guide;
 
+  /// A shape the ruler tool is drawing right now, not saved yet.
+  final DrawOp? preview;
+
   @override
   void paint(Canvas canvas, Size size) {
     canvas.drawRect(Offset.zero & size, Paint()..color = background);
@@ -38,6 +42,16 @@ class FramePainter extends CustomPainter {
     }
 
     paintFrameWithLive(canvas, frame, size, live);
+
+    final DrawOp? shape = preview;
+    if (shape != null) {
+      canvas.saveLayer(
+        Offset.zero & size,
+        Paint()..color = Colors.white.withValues(alpha: 0.85),
+      );
+      shape.paint(canvas, size);
+      canvas.restore();
+    }
 
     if (grid) {
       final Paint line = Paint()
