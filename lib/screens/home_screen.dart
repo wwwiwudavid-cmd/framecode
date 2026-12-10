@@ -1,7 +1,9 @@
 import 'package:flutter/material.dart';
+import 'package:share_plus/share_plus.dart';
 
 import '../engine/script_engine.dart';
 import '../models/frame.dart';
+import '../models/media.dart';
 import '../models/project.dart';
 import '../samples.dart';
 import '../ui/kit.dart';
@@ -21,6 +23,8 @@ class HomeScreen extends StatefulWidget {
 class _HomeScreenState extends State<HomeScreen> {
   int _tab = 0;
   bool _search = false;
+  List<SavedMovie> _movies = <SavedMovie>[];
+  bool _loadingMovies = false;
   final TextEditingController _query = TextEditingController();
 
   @override
@@ -37,6 +41,18 @@ class _HomeScreenState extends State<HomeScreen> {
       );
       store.add(Project(name: 'Blank doodle', frames: <Frame>[Frame()]));
     }
+    _loadMovies();
+  }
+
+  Future<void> _loadMovies() async {
+    setState(() => _loadingMovies = true);
+    await MediaStore.instance.askAccess();
+    await MediaStore.instance.refresh();
+    if (!mounted) return;
+    setState(() {
+      _movies = List<SavedMovie>.of(MediaStore.instance.movies);
+      _loadingMovies = false;
+    });
   }
 
   @override
@@ -141,7 +157,7 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   Widget _tabs() {
-    const List<String> labels = <String>['Projects', 'Movies'];
+    const List<String> labels = <String>['Projects', 'Created'];
     return Padding(
       padding: const EdgeInsets.fromLTRB(18, 6, 18, 0),
       child: Row(
@@ -150,7 +166,10 @@ class _HomeScreenState extends State<HomeScreen> {
             Padding(
               padding: const EdgeInsets.only(right: 22),
               child: GestureDetector(
-                onTap: () => setState(() => _tab = i),
+                onTap: () {
+                  setState(() => _tab = i);
+                  if (i == 1) _loadMovies();
+                },
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: <Widget>[
@@ -180,16 +199,13 @@ class _HomeScreenState extends State<HomeScreen> {
               ),
             ),
           const Spacer(),
-          IconButton(
-            onPressed: _sortMenu,
-            icon: const Icon(Icons.more_horiz, color: Colors.white54),
-          ),
         ],
       ),
     );
   }
 
   Widget _grid() {
+    if (_tab == 1) return _createdGrid();
     final List<Project> all = ProjectStore.instance.projects;
     final String q = _query.text.trim().toLowerCase();
     final List<Project> shown = q.isEmpty
@@ -251,6 +267,137 @@ class _HomeScreenState extends State<HomeScreen> {
           ),
       ],
     );
+  }
+
+  Widget _createdGrid() {
+    if (_loadingMovies) {
+      return const Center(child: CircularProgressIndicator(color: Palette.cyan));
+    }
+    if (_movies.isEmpty) {
+      return Center(
+        child: Padding(
+          padding: const EdgeInsets.all(30),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: <Widget>[
+              Icon(Icons.movie_creation_outlined, size: 46, color: Colors.white.withValues(alpha: 0.35)),
+              const SizedBox(height: 14),
+              const Text(
+                'Nothing here yet.\nOpen a project and tap the share button.\nThe movie is saved to Movies/FrameCode on your phone.',
+                textAlign: TextAlign.center,
+                style: TextStyle(fontSize: 14, color: Colors.white54, height: 1.6),
+              ),
+              const SizedBox(height: 16),
+              NeoButton(
+                onPressed: _loadMovies,
+                height: 42,
+                child: const Text('Look again', style: TextStyle(fontWeight: FontWeight.w700)),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+    return RefreshIndicator(
+      onRefresh: _loadMovies,
+      color: Palette.cyan,
+      backgroundColor: const Color(0xFF0C1428),
+      child: ListView.separated(
+        padding: const EdgeInsets.fromLTRB(18, 16, 18, 24),
+        itemCount: _movies.length,
+        separatorBuilder: (_, __) => const SizedBox(height: 10),
+        itemBuilder: (BuildContext context, int i) => _movieCard(_movies[i]),
+      ),
+    );
+  }
+
+  Widget _movieCard(SavedMovie movie) {
+    return GestureDetector(
+      onTap: () => _shareMovie(movie),
+      onLongPress: () => _deleteMovie(movie),
+      child: GlassPanel(
+        radius: 18,
+        padding: const EdgeInsets.all(12),
+        child: Row(
+          children: <Widget>[
+            Container(
+              width: 52,
+              height: 52,
+              decoration: BoxDecoration(
+                gradient: movie.isVideo ? Palette.hot : Palette.accent,
+                borderRadius: BorderRadius.circular(14),
+              ),
+              child: Icon(
+                movie.isVideo ? Icons.movie_outlined : Icons.gif_box_outlined,
+                color: Colors.white,
+                size: 26,
+              ),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  Text(
+                    movie.name,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w700),
+                  ),
+                  const SizedBox(height: 3),
+                  Text(
+                    '${movie.sizeLabel}  ·  ${movie.modified.toString().substring(0, 16)}',
+                    style: TextStyle(fontSize: 11.5, color: Colors.white.withValues(alpha: 0.5)),
+                  ),
+                ],
+              ),
+            ),
+            IconButton(
+              onPressed: () => _deleteMovie(movie),
+              icon: const Icon(Icons.delete_outline, color: Palette.pink),
+              tooltip: 'Delete',
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Future<void> _shareMovie(SavedMovie movie) async {
+    await Share.shareXFiles(
+      <XFile>[XFile(movie.file.path)],
+      text: 'Made with FrameCode',
+    );
+  }
+
+  Future<void> _deleteMovie(SavedMovie movie) async {
+    final bool? yes = await showDialog<bool>(
+      context: context,
+      builder: (BuildContext context) => AlertDialog(
+        backgroundColor: const Color(0xFF0E1730),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(22)),
+        title: const Text('Delete from your phone?', style: TextStyle(fontWeight: FontWeight.w800)),
+        content: Text(
+          'This deletes "${movie.name}" from your phone completely.\n\n'
+          'It is gone for good. You cannot get it back.',
+          style: const TextStyle(height: 1.5, fontSize: 14),
+        ),
+        actions: <Widget>[
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(false),
+            child: const Text('Keep it'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(true),
+            style: TextButton.styleFrom(foregroundColor: Palette.pink),
+            child: const Text('Delete for good'),
+          ),
+        ],
+      ),
+    );
+    if (yes != true) return;
+    await MediaStore.instance.delete(movie);
+    await _loadMovies();
   }
 
   Widget _card(Project project) {
@@ -440,36 +587,6 @@ class _HomeScreenState extends State<HomeScreen> {
       title: Text(label, style: const TextStyle(fontWeight: FontWeight.w600)),
       trailing: const Icon(Icons.chevron_right, color: Colors.white38),
       onTap: onTap,
-    );
-  }
-
-  void _sortMenu() {
-    showModalBottomSheet<void>(
-      context: context,
-      backgroundColor: const Color(0xFF0C1428),
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
-      ),
-      builder: (BuildContext context) => SafeArea(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: <Widget>[
-            const SizedBox(height: 14),
-            ListTile(
-              leading: const Icon(Icons.sort, color: Palette.cyan),
-              title: const Text('Newest first'),
-              onTap: () => Navigator.of(context).pop(),
-            ),
-            ListTile(
-              leading: const Icon(Icons.delete_outline, color: Colors.white70),
-              title: const Text('Delete a project'),
-              subtitle: const Text('Long press a card to delete it.'),
-              onTap: () => Navigator.of(context).pop(),
-            ),
-            const SizedBox(height: 10),
-          ],
-        ),
-      ),
     );
   }
 
