@@ -250,6 +250,33 @@ class RectOp extends DrawOp {
   }
 }
 
+class OvalOp extends DrawOp {
+  const OvalOp(this.rect, this.color, this.width, {this.fill = false});
+
+  final Rect rect;
+  final Color color;
+  final double width;
+  final bool fill;
+
+  @override
+  List<Offset> get anchors => <Offset>[rect.center];
+
+  @override
+  OvalOp translated(Offset delta) => OvalOp(rect.shift(delta), color, width, fill: fill);
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final double s = size.width / kCanvasSize;
+    canvas.drawOval(
+      Rect.fromLTWH(rect.left * s, rect.top * s, rect.width * s, rect.height * s),
+      Paint()
+        ..color = color
+        ..strokeWidth = width * s
+        ..style = fill ? PaintingStyle.fill : PaintingStyle.stroke,
+    );
+  }
+}
+
 class PolyOp extends DrawOp {
   const PolyOp(this.points, this.color, this.width, {this.closed = false});
 
