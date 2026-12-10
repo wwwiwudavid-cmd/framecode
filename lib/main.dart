@@ -1,6 +1,6 @@
 import 'package:flutter/material.dart';
 
-import 'screens/home_screen.dart';
+import 'screens/boot_screen.dart';
 import 'ui/kit.dart';
 
 void main() {
@@ -38,7 +38,7 @@ class FrameCodeApp extends StatelessWidget {
           displayColor: Colors.white,
         ),
       ),
-      home: const HomeScreen(),
+      home: const BootScreen(),
     );
   }
 }
