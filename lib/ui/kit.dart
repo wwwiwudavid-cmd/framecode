@@ -242,6 +242,38 @@ class _NeoIconButtonState extends State<NeoIconButton> {
   Widget build(BuildContext context) {
     final bool on = widget.selected;
     final Color face = on ? (widget.badgeColor ?? Palette.pink) : const Color(0xFF1B2745);
+    final Widget box = AnimatedContainer(
+      duration: const Duration(milliseconds: 100),
+      width: widget.size,
+      height: widget.size,
+      transform: Matrix4.translationValues(0, _down ? 1 : 3, 0),
+      decoration: BoxDecoration(
+        gradient: LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: on
+              ? <Color>[face.withValues(alpha: 0.95), face.withValues(alpha: 0.65)]
+              : <Color>[const Color(0xFF243357), const Color(0xFF121B31)],
+        ),
+        borderRadius: BorderRadius.circular(widget.size * 0.42),
+        border: Border.all(color: Colors.white.withValues(alpha: on ? 0.55 : 0.10)),
+        boxShadow: <BoxShadow>[
+          BoxShadow(
+            color: Colors.black.withValues(alpha: 0.55),
+            offset: Offset(0, _down ? 1 : 4),
+            blurRadius: _down ? 2 : 8,
+          ),
+          if (on)
+            BoxShadow(color: face.withValues(alpha: 0.45), blurRadius: 16, spreadRadius: 1),
+        ],
+      ),
+      child: Icon(
+        widget.icon,
+        size: widget.size * 0.48,
+        color: on ? Colors.white : Colors.white.withValues(alpha: 0.82),
+      ),
+    );
+    final String? name = widget.label;
     return GestureDetector(
       onTapDown: (_) => setState(() => _down = true),
       onTapCancel: () => setState(() => _down = false),
@@ -251,37 +283,31 @@ class _NeoIconButtonState extends State<NeoIconButton> {
       },
       child: Tooltip(
         message: widget.tooltip ?? widget.label ?? '',
-        child: AnimatedContainer(
-          duration: const Duration(milliseconds: 100),
-          width: widget.size,
-          height: widget.size,
-          transform: Matrix4.translationValues(0, _down ? 1 : 3, 0),
-          decoration: BoxDecoration(
-            gradient: LinearGradient(
-              begin: Alignment.topLeft,
-              end: Alignment.bottomRight,
-              colors: on
-                  ? <Color>[face.withValues(alpha: 0.95), face.withValues(alpha: 0.65)]
-                  : <Color>[const Color(0xFF243357), const Color(0xFF121B31)],
-            ),
-            borderRadius: BorderRadius.circular(widget.size * 0.42),
-            border: Border.all(color: Colors.white.withValues(alpha: on ? 0.55 : 0.10)),
-            boxShadow: <BoxShadow>[
-              BoxShadow(
-                color: Colors.black.withValues(alpha: 0.55),
-                offset: Offset(0, _down ? 1 : 4),
-                blurRadius: _down ? 2 : 8,
+        child: name == null
+            ? box
+            : SizedBox(
+                width: widget.size + 8,
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: <Widget>[
+                    box,
+                    const SizedBox(height: 5),
+                    Text(
+                      name.toUpperCase(),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      textAlign: TextAlign.center,
+                      style: TextStyle(
+                        fontSize: 8.5,
+                        height: 1.1,
+                        fontWeight: FontWeight.w800,
+                        letterSpacing: 0.4,
+                        color: on ? Colors.white : Colors.white.withValues(alpha: 0.72),
+                      ),
+                    ),
+                  ],
+                ),
               ),
-              if (on)
-                BoxShadow(color: face.withValues(alpha: 0.45), blurRadius: 16, spreadRadius: 1),
-            ],
-          ),
-          child: Icon(
-            widget.icon,
-            size: widget.size * 0.48,
-            color: on ? Colors.white : Colors.white.withValues(alpha: 0.82),
-          ),
-        ),
       ),
     );
   }
