@@ -481,7 +481,7 @@ class _EditorScreenState extends State<EditorScreen> {
       final Offset a = poly[i];
       final Offset b = poly[j];
       if (((a.dy > p.dy) != (b.dy > p.dy)) &&
-          (p.dx < (b.dx - a.dx) * (p dy - a.dy) / (b.dy - a.dy) + a.dx)) {
+          (p.dx < (b.dx - a.dx) * (p.dy - a.dy) / (b.dy - a.dy) + a.dx)) {
         inside = !inside;
       }
     }
