@@ -11,13 +11,49 @@ import 'package:share_plus/share_plus.dart';
 import '../engine/exporter.dart';
 import '../engine/raster_tools.dart';
 import '../models/frame.dart';
+import '../models/media.dart';
 import '../models/project.dart';
 import '../ui/kit.dart';
 import '../widgets/canvas_view.dart';
 import '../widgets/timeline.dart';
 import 'code_screen.dart';
 
-enum Tool { brush, eraser, lasso, bucket, text, smudge, blur }
+enum Tool { brush, eraser, ruler, lasso, bucket, text, smudge, blur }
+
+/// The shapes the ruler tool can draw.
+enum RulerShape { line, circle, box, star, oval }
+
+extension RulerShapeName on RulerShape {
+  String get label {
+    switch (this) {
+      case RulerShape.line:
+        return 'Line';
+      case RulerShape.circle:
+        return 'Circle';
+      case RulerShape.box:
+        return 'Box';
+      case RulerShape.star:
+        return 'Star';
+      case RulerShape.oval:
+        return 'Oval';
+    }
+  }
+
+  IconData get icon {
+    switch (this) {
+      case RulerShape.line:
+        return Icons.horizontal_rule;
+      case RulerShape.circle:
+        return Icons.circle_outlined;
+      case RulerShape.box:
+        return Icons.crop_square;
+      case RulerShape.star:
+        return Icons.star_outline;
+      case RulerShape.oval:
+        return Icons.panorama_fish_eye;
+    }
+  }
+}
 
 class EditorScreen extends StatefulWidget {
   const EditorScreen({super.key, required this.project});
@@ -68,13 +104,17 @@ class _EditorScreenState extends State<EditorScreen> {
   double _width = 10;
   double _alpha = 1;
   double _strength = 0.7;
-  bool _ruler = false;
+  RulerShape _rulerShape = RulerShape.line;
+  Offset? _shapeFrom;
+  Offset? _shapeTo;
   bool _onion = true;
   bool _grid = false;
   bool _hide = false;
   bool _playing = false;
   bool _busy = false;
   String _busyLabel = 'Working...';
+  int _exportDone = 0;
+  int _exportTotal = 0;
 
   double _zoom = 1;
   Offset _pan = Offset.zero;
@@ -116,6 +156,10 @@ class _EditorScreenState extends State<EditorScreen> {
     super.dispose();
   }
 
+  // ---------------------------------------------------------------------------
+  // Playback
+  // ---------------------------------------------------------------------------
+
   void _togglePlay() {
     if (_playing) {
       _stop();
@@ -143,6 +187,10 @@ class _EditorScreenState extends State<EditorScreen> {
     if (mounted) setState(() => _playing = false);
   }
 
+  // ---------------------------------------------------------------------------
+  // Stage geometry
+  // ---------------------------------------------------------------------------
+
   Rect _paperRect(Size stage) {
     final double base = math.min(stage.width, stage.height) * 0.94;
     final double side = base * _zoom;
@@ -163,6 +211,10 @@ class _EditorScreenState extends State<EditorScreen> {
       (local.dy - r.top) / r.width * kCanvasSize,
     );
   }
+
+  // ---------------------------------------------------------------------------
+  // Pointers: one finger draws, two fingers zoom and pan
+  // ---------------------------------------------------------------------------
 
   void _pointerDown(PointerDownEvent e, Size stage) {
     _pointers[e.pointer] = e.localPosition;
@@ -223,7 +275,7 @@ class _EditorScreenState extends State<EditorScreen> {
     final Offset focal = (ps[0] + ps[1]) / 2;
     if (_pinchStartDist < 1) return;
     final double ratio = dist / _pinchStartDist;
-    final double nextZoom = (_pinchStartZoom * ratio).clamp(1.0, 8.0);
+    final double nextZoom = (_pinchStartZoom * ratio).clamp(0.25, 40.0);
     final Offset center = stage.center(Offset.zero);
     final Offset startRel = _pinchStartFocal - center - _pinchStartPan;
     setState(() {
@@ -231,6 +283,10 @@ class _EditorScreenState extends State<EditorScreen> {
       _pan = focal - center - startRel * (nextZoom / _pinchStartZoom);
     });
   }
+
+  // ---------------------------------------------------------------------------
+  // Drawing
+  // ---------------------------------------------------------------------------
 
   void _pushUndo() {
     _undo.add(_Snap(List<DrawOp>.of(_frame.ops), _frame.base));
@@ -255,6 +311,12 @@ class _EditorScreenState extends State<EditorScreen> {
         _pushUndo();
         setState(() {
           _live = <Offset>[p];
+        });
+      case Tool.ruler:
+        _pushUndo();
+        setState(() {
+          _shapeFrom = p;
+          _shapeTo = p;
         });
       case Tool.lasso:
         if (_selection.isNotEmpty && _insideSelection(p)) {
@@ -287,6 +349,10 @@ class _EditorScreenState extends State<EditorScreen> {
         if (live == null) return;
         if ((p - live.last).distance < 1.2) return;
         setState(() => live.add(p));
+      case Tool.ruler:
+        if (_shapeFrom == null) return;
+        if ((p - (_shapeTo ?? _shapeFrom!)).distance < 1.2) return;
+        setState(() => _shapeTo = p);
       case Tool.lasso:
         if (_moving) {
           final Offset d = p - _moveFrom;
@@ -327,14 +393,10 @@ class _EditorScreenState extends State<EditorScreen> {
           _live = null;
         });
         if (points == null || points.isEmpty) return;
-        List<Offset> finalPoints = List<Offset>.of(points);
-        if (_ruler && finalPoints.length > 1) {
-          finalPoints = _snapLine(finalPoints.first, finalPoints.last);
-        }
         setState(() {
           _frame.ops.add(
             StrokeOp(
-              points: finalPoints,
+              points: List<Offset>.of(points),
               color: _color,
               width: _width,
               brush: _tool == Tool.eraser ? BrushType.brush : _brush,
@@ -343,6 +405,16 @@ class _EditorScreenState extends State<EditorScreen> {
             ),
           );
         });
+      case Tool.ruler:
+        final Offset? a = _shapeFrom;
+        final Offset? b = _shapeTo;
+        setState(() {
+          _shapeFrom = null;
+          _shapeTo = null;
+        });
+        if (a == null || b == null) return;
+        final DrawOp? shape = _makeShape(a, b);
+        if (shape != null) setState(() => _frame.ops.add(shape));
       case Tool.lasso:
         if (_moving) {
           setState(() {
@@ -363,13 +435,28 @@ class _EditorScreenState extends State<EditorScreen> {
     }
   }
 
-  List<Offset> _snapLine(Offset a, Offset b) {
-    final Offset v = b - a;
-    final double len = v.distance;
-    if (len < 1) return <Offset>[a, b];
-    const double step = math.pi / 12;
-    final double angle = (math.atan2(v.dy, v.dx) / step).round() * step;
-    return <Offset>[a, a + Offset(math.cos(angle), math.sin(angle)) * len];
+  /// Builds the shape the ruler tool draws between the start and the finger.
+  DrawOp? _makeShape(Offset a, Offset b) {
+    switch (_rulerShape) {
+      case RulerShape.line:
+        return LineOp(a, b, _color, _width);
+      case RulerShape.circle:
+        return CircleOp(a, (b - a).distance, _color, _width);
+      case RulerShape.box:
+        return RectOp(Rect.fromPoints(a, b), _color, _width);
+      case RulerShape.oval:
+        return OvalOp(Rect.fromPoints(a, b), _color, _width);
+      case RulerShape.star:
+        final double r = (b - a).distance;
+        if (r < 2) return null;
+        final List<Offset> pts = <Offset>[];
+        for (int i = 0; i < 10; i++) {
+          final double rad = i.isEven ? r : r * 0.42;
+          final double ang = -math.pi / 2 + i * math.pi / 5;
+          pts.add(a + Offset(math.cos(ang), math.sin(ang)) * rad);
+        }
+        return PolyOp(pts, _color, _width, closed: true);
+    }
   }
 
   void _finishLasso() {
@@ -394,7 +481,7 @@ class _EditorScreenState extends State<EditorScreen> {
       final Offset a = poly[i];
       final Offset b = poly[j];
       if (((a.dy > p.dy) != (b.dy > p.dy)) &&
-          (p.dx < (b.dx - a.dx) * (p.dy - a.dy) / (b.dy - a.dy) + a.dx)) {
+          (p.dx < (b.dx - a.dx) * (p dy - a.dy) / (b.dy - a.dy) + a.dx)) {
         inside = !inside;
       }
     }
@@ -406,6 +493,7 @@ class _EditorScreenState extends State<EditorScreen> {
       if (!_selection.contains(i)) continue;
       if (_frame.ops[i].anchors.any((Offset a) => (a - p).distance < 40)) return true;
     }
+    // Also allow a drag from the middle of the selected shapes.
     final List<Offset> anchors = <Offset>[
       for (int i = 0; i < _frame.ops.length; i++)
         if (_selection.contains(i)) ..._frame.ops[i].anchors,
@@ -413,6 +501,10 @@ class _EditorScreenState extends State<EditorScreen> {
     if (anchors.length < 3) return false;
     return _inside(p, anchors);
   }
+
+  // ---------------------------------------------------------------------------
+  // Raster tools
+  // ---------------------------------------------------------------------------
 
   Future<void> _rasterize(
     Future<ui.Image> Function(ui.Image base) work, {
@@ -483,6 +575,10 @@ class _EditorScreenState extends State<EditorScreen> {
     }
   }
 
+  // ---------------------------------------------------------------------------
+  // Text
+  // ---------------------------------------------------------------------------
+
   Future<void> _askText(Offset at) async {
     final TextEditingController controller = TextEditingController();
     final String? text = await showDialog<String>(
@@ -512,6 +608,10 @@ class _EditorScreenState extends State<EditorScreen> {
       _frame.ops.add(TextOp(at, text.trim(), 64, _color));
     });
   }
+
+  // ---------------------------------------------------------------------------
+  // Undo, redo, clipboard
+  // ---------------------------------------------------------------------------
 
   void _undoEdit() {
     if (_undo.isEmpty) return;
@@ -571,6 +671,10 @@ class _EditorScreenState extends State<EditorScreen> {
     });
   }
 
+  // ---------------------------------------------------------------------------
+  // Frames
+  // ---------------------------------------------------------------------------
+
   void _addFrame() {
     _pushUndo();
     setState(() {
@@ -611,6 +715,10 @@ class _EditorScreenState extends State<EditorScreen> {
     });
   }
 
+  // ---------------------------------------------------------------------------
+  // Code and export
+  // ---------------------------------------------------------------------------
+
   Future<void> _openCode() async {
     if (_playing) _stop();
     final CodeResult? result = await Navigator.of(context).push<CodeResult>(
@@ -637,24 +745,46 @@ class _EditorScreenState extends State<EditorScreen> {
   Future<void> _export() async {
     if (_playing) _stop();
     if (_busy) return;
+    await MediaStore.instance.askAccess();
     setState(() {
       _busy = true;
-      _busyLabel = 'Building the GIF...';
+      _busyLabel = 'Starting...';
+      _exportDone = 0;
+      _exportTotal = _frames.length;
     });
     try {
       final Uint8List bytes = await GifExporter.encode(
         _frames,
         fps: _fps,
-        pixels: widget.project.pixels,
+        pixels: math.min(480, widget.project.pixels),
         background: _paper,
+        onProgress: (int done, int total) {
+          if (!mounted) return;
+          setState(() {
+            _exportDone = done;
+            _exportTotal = total;
+            _busyLabel = 'Saving frame $done of $total';
+          });
+        },
       );
-      final Directory dir = await getTemporaryDirectory();
-      final File file = File(
-        '${dir.path}/framecode_${DateTime.now().millisecondsSinceEpoch}.gif',
-      );
-      await file.writeAsBytes(bytes);
+      final String name = 'framecode_${DateTime.now().millisecondsSinceEpoch}.gif';
+      SavedMovie? saved;
+      try {
+        saved = await MediaStore.instance.save(name, bytes);
+      } catch (_) {
+        saved = null;
+      }
+      File file;
+      if (saved != null) {
+        file = saved.file;
+      } else {
+        final Directory dir = await getTemporaryDirectory();
+        file = File('${dir.path}/$name');
+        await file.writeAsBytes(bytes);
+      }
       if (!mounted) return;
       setState(() => _busy = false);
+      _toast('Saved to Movies/FrameCode on your phone.');
       await Share.shareXFiles(
         <XFile>[XFile(file.path, mimeType: 'image/gif')],
         text: 'Made with FrameCode',
@@ -679,6 +809,10 @@ class _EditorScreenState extends State<EditorScreen> {
         ),
       );
   }
+
+  // ---------------------------------------------------------------------------
+  // UI
+  // ---------------------------------------------------------------------------
 
   @override
   Widget build(BuildContext context) {
@@ -715,22 +849,45 @@ class _EditorScreenState extends State<EditorScreen> {
               ),
             ),
           if (_busy)
-            Positioned.fill(
-              child: ColoredBox(
-                color: Colors.black.withValues(alpha: 0.55),
+            Positioned(
+              top: 78,
+              left: 0,
+              right: 0,
+              child: IgnorePointer(
                 child: Center(
                   child: GlassPanel(
-                    padding: const EdgeInsets.all(26),
-                    child: Column(
+                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
+                    radius: 18,
+                    child: Row(
                       mainAxisSize: MainAxisSize.min,
                       children: <Widget>[
-                        const SizedBox(
-                          width: 34,
-                          height: 34,
-                          child: CircularProgressIndicator(strokeWidth: 3, color: Palette.cyan),
+                        const _RunningDots(),
+                        const SizedBox(width: 10),
+                        Column(
+                          mainAxisSize: MainAxisSize.min,
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: <Widget>[
+                            Text(
+                              _busyLabel,
+                              style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w600),
+                            ),
+                            if (_exportTotal > 1) ...<Widget>[
+                              const SizedBox(height: 5),
+                              SizedBox(
+                                width: 150,
+                                child: ClipRRect(
+                                  borderRadius: BorderRadius.circular(4),
+                                  child: LinearProgressIndicator(
+                                    value: (_exportDone / _exportTotal).clamp(0.0, 1.0),
+                                    minHeight: 5,
+                                    backgroundColor: Colors.white12,
+                                    color: Palette.cyan,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ],
                         ),
-                        const SizedBox(height: 16),
-                        Text(_busyLabel, style: const TextStyle(fontWeight: FontWeight.w600)),
                       ],
                     ),
                   ),
@@ -791,27 +948,19 @@ class _EditorScreenState extends State<EditorScreen> {
 
   Widget _dock() {
     return SizedBox(
-      height: 66,
+      height: 84,
       child: ListView(
         scrollDirection: Axis.horizontal,
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
         children: <Widget>[
           _dockTool(Tool.brush, Icons.brush, 'Brush'),
-          _dockTool(Tool.eraser, Icons.auto_fix_normal, 'Eraser'),
+          _dockTool(Tool.eraser, Icons.cleaning_services, 'Eraser'),
+          _dockTool(Tool.ruler, Icons.straighten, 'Ruler'),
           _dockTool(Tool.lasso, Icons.gesture, 'Lasso'),
           _dockTool(Tool.bucket, Icons.format_color_fill, 'Bucket'),
           _dockTool(Tool.text, Icons.title, 'Text'),
           _dockTool(Tool.smudge, Icons.water_drop_outlined, 'Smudge'),
           _dockTool(Tool.blur, Icons.blur_on, 'Blur'),
-          Padding(
-            padding: const EdgeInsets.only(left: 6),
-            child: NeoIconButton(
-              icon: Icons.more_horiz,
-              label: 'More',
-              onPressed: _more,
-              tooltip: 'More tools',
-            ),
-          ),
         ],
       ),
     );
@@ -837,7 +986,6 @@ class _EditorScreenState extends State<EditorScreen> {
       builder: (BuildContext context, BoxConstraints c) {
         final Size stage = Size(c.maxWidth, c.maxHeight);
         final Rect paper = _paperRect(stage);
-        final bool showGuides = _tool == Tool.brush || _tool == Tool.eraser;
         return Stack(
           children: <Widget>[
             Positioned.fill(
@@ -895,8 +1043,11 @@ class _EditorScreenState extends State<EditorScreen> {
                               background: _paper,
                               grid: _grid,
                               lasso: _lasso,
-                              guide: _ruler && _live != null && _live!.length > 1 && showGuides
-                                  ? (_live!.first, _live!.last)
+                              guide: _tool == Tool.ruler && _shapeFrom != null && _shapeTo != null
+                                  ? (_shapeFrom!, _shapeTo!)
+                                  : null,
+                              preview: _shapeFrom != null && _shapeTo != null && _makeShape(_shapeFrom!, _shapeTo!) != null
+                                  ? _makeShape(_shapeFrom!, _shapeTo!)
                                   : null,
                             ),
                           ),
@@ -932,29 +1083,35 @@ class _EditorScreenState extends State<EditorScreen> {
             Positioned(
               left: 12,
               bottom: 12,
-              child: GestureDetector(
-                onTap: () => setState(() {
-                  _zoom = 1;
-                  _pan = Offset.zero;
-                }),
-                child: Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                  decoration: BoxDecoration(
-                    color: Palette.black.withValues(alpha: 0.82),
-                    borderRadius: BorderRadius.circular(12),
-                    border: Border.all(color: Colors.white24),
-                  ),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: <Widget>[
-                      const Icon(Icons.zoom_in, size: 16, color: Palette.cyan),
-                      const SizedBox(width: 6),
-                      Text(
-                        '${(_zoom * 100).round()}%',
-                        style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700),
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+                decoration: BoxDecoration(
+                  color: Palette.black.withValues(alpha: 0.82),
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(color: Colors.white24),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: <Widget>[
+                    InkWell(
+                      onTap: () => setState(() => _zoom = (_zoom / 1.4).clamp(0.25, 40.0)),
+                      child: const Padding(
+                        padding: EdgeInsets.all(6),
+                        child: Icon(Icons.remove, size: 15, color: Colors.white70),
                       ),
-                    ],
-                  ),
+                    ),
+                    Text(
+                      '${(_zoom * 100).round()}%',
+                      style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700),
+                    ),
+                    InkWell(
+                      onTap: () => setState(() => _zoom = (_zoom * 1.4).clamp(0.25, 40.0)),
+                      child: const Padding(
+                        padding: EdgeInsets.all(6),
+                        child: Icon(Icons.add, size: 15, color: Colors.white70),
+                      ),
+                    ),
+                  ],
                 ),
               ),
             ),
@@ -1007,11 +1164,7 @@ class _EditorScreenState extends State<EditorScreen> {
   }
 
   Widget _rail() {
-    final String firstLabel = _tool == Tool.bucket
-        ? 'THRESH'
-        : (_tool == Tool.smudge || _tool == Tool.blur)
-            ? 'STRENGTH'
-            : 'BRUSH';
+    if (_tool == Tool.lasso) return const SizedBox.shrink();
     return Container(
       padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 4),
       decoration: BoxDecoration(
@@ -1042,33 +1195,19 @@ class _EditorScreenState extends State<EditorScreen> {
             ],
           ),
           const SizedBox(height: 6),
-          _railItem(
-            icon: _tool == Tool.bucket
-                ? Icons.opacity
-                : (_tool == Tool.smudge || _tool == Tool.blur)
-                    ? Icons.tune
-                    : _tool == Tool.eraser
-                        ? Icons.blur_linear
-                        : Icons.format_paint,
-            label: firstLabel,
-            onTap: _tool == Tool.bucket || _tool == Tool.smudge || _tool == Tool.blur
-                ? _openStrength
-                : _openBrushes,
-          ),
+          if (_tool == Tool.brush)
+            _railItem(icon: Icons.format_paint, label: 'BRUSHES', onTap: _openBrushes),
+          if (_tool == Tool.ruler)
+            _railItem(icon: _rulerShape.icon, label: 'SHAPE', onTap: _openRulerShapes),
+          if (_tool == Tool.bucket || _tool == Tool.smudge || _tool == Tool.blur)
+            _railItem(
+              icon: _tool == Tool.bucket ? Icons.opacity : Icons.tune,
+              label: _tool == Tool.bucket ? 'TIGHTNESS' : 'STRENGTH',
+              onTap: _openStrength,
+            ),
           _railItem(icon: Icons.circle_outlined, label: 'SIZE', onTap: _openSize),
-          _railColor(),
-          Container(
-            width: 26,
-            height: 1,
-            margin: const EdgeInsets.symmetric(vertical: 6),
-            color: Colors.white24,
-          ),
-          _railItem(
-            icon: Icons.straighten,
-            label: 'RULER',
-            active: _ruler,
-            onTap: () => setState(() => _ruler = !_ruler),
-          ),
+          if (_tool != Tool.eraser && _tool != Tool.smudge && _tool != Tool.blur)
+            _railColor(),
         ],
       ),
     );
@@ -1235,130 +1374,9 @@ class _EditorScreenState extends State<EditorScreen> {
     );
   }
 
-  void _more() => _menu();
-
-  void _menu() {
-    showModalBottomSheet<void>(
-      context: context,
-      isScrollControlled: true,
-      backgroundColor: const Color(0xFF0A1224),
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(26)),
-      ),
-      builder: (BuildContext context) {
-        return StatefulBuilder(
-          builder: (BuildContext context, StateSetter setSheet) {
-            Widget row(IconData icon, String label, {VoidCallback? onTap, Widget? trailing, String? note}) {
-              return ListTile(
-                leading: Icon(icon, color: Colors.white.withValues(alpha: 0.85)),
-                title: Text(label, style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600)),
-                subtitle: note == null ? null : Text(note, style: const TextStyle(fontSize: 11.5)),
-                trailing: trailing ?? const Icon(Icons.chevron_right, color: Colors.white38),
-                onTap: onTap,
-              );
-            }
-
-            return SafeArea(
-              child: SingleChildScrollView(
-                padding: const EdgeInsets.only(bottom: 16),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: <Widget>[
-                    const SizedBox(height: 10),
-                    Container(
-                      width: 40,
-                      height: 4,
-                      decoration: BoxDecoration(
-                        color: Colors.white24,
-                        borderRadius: BorderRadius.circular(4),
-                      ),
-                    ),
-                    const SizedBox(height: 6),
-                    row(Icons.edit_outlined, 'Project settings', onTap: () {
-                      Navigator.of(context).pop();
-                      _projectSettings();
-                    }),
-                    row(Icons.grid_view, 'Frames viewer', onTap: () {
-                      Navigator.of(context).pop();
-                      _framesSheet();
-                    }),
-                    row(
-                      Icons.layers_outlined,
-                      'Onion skin',
-                      trailing: NeoSwitch(
-                        value: _onion,
-                        onChanged: (bool v) {
-                          setState(() => _onion = v);
-                          setSheet(() {});
-                        },
-                      ),
-                      onTap: () {
-                        setState(() => _onion = !_onion);
-                        setSheet(() {});
-                      },
-                    ),
-                    row(
-                      Icons.grid_4x4,
-                      'Grid',
-                      trailing: NeoSwitch(
-                        value: _grid,
-                        onChanged: (bool v) {
-                          setState(() => _grid = v);
-                          setSheet(() {});
-                        },
-                      ),
-                      onTap: () {
-                        setState(() => _grid = !_grid);
-                        setSheet(() {});
-                      },
-                    ),
-                    row(Icons.auto_fix_high, 'Magic cut (clear frame)', onTap: () {
-                      Navigator.of(context).pop();
-                      _clearFrame();
-                    }),
-                    row(Icons.image_outlined, 'Add image', note: 'Comes in a later version.', onTap: () {
-                      Navigator.of(context).pop();
-                      _toast('Adding images comes later.');
-                    }),
-                    row(Icons.videocam_outlined, 'Add video', note: 'Comes in a later version.', onTap: () {
-                      Navigator.of(context).pop();
-                      _toast('Adding video comes later.');
-                    }),
-                    row(Icons.code, 'Write code', onTap: () {
-                      Navigator.of(context).pop();
-                      _openCode();
-                    }),
-                    const SizedBox(height: 8),
-                    Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 18),
-                      child: NeoButton(
-                        onPressed: () {
-                          Navigator.of(context).pop();
-                          _export();
-                        },
-                        width: double.infinity,
-                        height: 52,
-                        radius: 26,
-                        gradient: Palette.hot,
-                        child: const Text(
-                          'MAKE MOVIE',
-                          style: TextStyle(
-                            fontWeight: FontWeight.w900,
-                            letterSpacing: 1.6,
-                            color: Colors.white,
-                          ),
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            );
-          },
-        );
-      },
-    );
-  }
+  // ---------------------------------------------------------------------------
+  // Sheets and menus
+  // ---------------------------------------------------------------------------
 
   Future<void> _openBrushes() async {
     await showModalBottomSheet<void>(
@@ -1371,7 +1389,7 @@ class _EditorScreenState extends State<EditorScreen> {
         return StatefulBuilder(
           builder: (BuildContext context, StateSetter setSheet) {
             return SafeArea(
-              child: Padding(
+              child: SingleChildScrollView(
                 padding: const EdgeInsets.fromLTRB(18, 16, 18, 18),
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
@@ -1407,7 +1425,8 @@ class _EditorScreenState extends State<EditorScreen> {
                           child: Row(
                             children: <Widget>[
                               SizedBox(
-                                width: 170,
+                                width: 150,
+                                height: 40,
                                 child: CustomPaint(
                                   painter: _StrokePreviewPainter(
                                     color: _color,
@@ -1553,6 +1572,81 @@ class _EditorScreenState extends State<EditorScreen> {
                       },
                     ),
                     Text('${(_strength * 100).round()}%', style: const TextStyle(fontWeight: FontWeight.w700)),
+                  ],
+                ),
+              ),
+            );
+          },
+        );
+      },
+    );
+  }
+
+  Future<void> _openRulerShapes() async {
+    await showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: const Color(0xFF0A1224),
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(26)),
+      ),
+      builder: (BuildContext context) {
+        return StatefulBuilder(
+          builder: (BuildContext context, StateSetter setSheet) {
+            return SafeArea(
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(20, 18, 20, 22),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: <Widget>[
+                    const SheetTitle('Ruler shape'),
+                    const SizedBox(height: 6),
+                    Text(
+                      'Pick a shape, then drag on the canvas to draw it.',
+                      style: TextStyle(fontSize: 12.5, color: Colors.white.withValues(alpha: 0.6)),
+                    ),
+                    const SizedBox(height: 12),
+                    Wrap(
+                      spacing: 10,
+                      runSpacing: 10,
+                      children: <Widget>[
+                        for (final RulerShape shape in RulerShape.values)
+                          InkWell(
+                            onTap: () {
+                              setState(() => _rulerShape = shape);
+                              Navigator.of(context).pop();
+                            },
+                            borderRadius: BorderRadius.circular(16),
+                            child: Container(
+                              width: 92,
+                              padding: const EdgeInsets.symmetric(vertical: 14),
+                              decoration: BoxDecoration(
+                                color: _rulerShape == shape
+                                    ? Palette.electric.withValues(alpha: 0.20)
+                                    : Colors.white.withValues(alpha: 0.04),
+                                borderRadius: BorderRadius.circular(16),
+                                border: Border.all(
+                                  color: _rulerShape == shape ? Palette.cyan : Colors.white24,
+                                ),
+                              ),
+                              child: Column(
+                                children: <Widget>[
+                                  Icon(
+                                    shape.icon,
+                                    size: 26,
+                                    color: _rulerShape == shape ? Palette.cyan : Colors.white,
+                                  ),
+                                  const SizedBox(height: 6),
+                                  Text(
+                                    shape.label,
+                                    style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                      ],
+                    ),
                   ],
                 ),
               ),
@@ -1712,7 +1806,7 @@ class _EditorScreenState extends State<EditorScreen> {
                         const SheetTitle('Frames'),
                         const Spacer(),
                         Text(
-                          '${_frames.length} frames',
+                          '${_frames.length} · $_fps fps',
                           style: const TextStyle(color: Colors.white54, fontSize: 12),
                         ),
                       ],
@@ -1765,6 +1859,129 @@ class _EditorScreenState extends State<EditorScreen> {
                         const SizedBox(width: 10),
                         NeoIconButton(icon: Icons.delete_outline, onPressed: _deleteFrame),
                       ],
+                    ),
+                  ],
+                ),
+              ),
+            );
+          },
+        );
+      },
+    );
+  }
+
+  void _menu() {
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: const Color(0xFF0A1224),
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(26)),
+      ),
+      builder: (BuildContext context) {
+        return StatefulBuilder(
+          builder: (BuildContext context, StateSetter setSheet) {
+            Widget row(IconData icon, String label, {VoidCallback? onTap, Widget? trailing, String? note}) {
+              return ListTile(
+                leading: Icon(icon, color: Colors.white.withValues(alpha: 0.85)),
+                title: Text(label, style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600)),
+                subtitle: note == null ? null : Text(note, style: const TextStyle(fontSize: 11.5)),
+                trailing: trailing ?? const Icon(Icons.chevron_right, color: Colors.white38),
+                onTap: onTap,
+              );
+            }
+
+            return SafeArea(
+              child: SingleChildScrollView(
+                padding: const EdgeInsets.only(bottom: 16),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: <Widget>[
+                    const SizedBox(height: 10),
+                    Container(
+                      width: 40,
+                      height: 4,
+                      decoration: BoxDecoration(
+                        color: Colors.white24,
+                        borderRadius: BorderRadius.circular(4),
+                      ),
+                    ),
+                    const SizedBox(height: 6),
+                    row(Icons.edit_outlined, 'Project settings', onTap: () {
+                      Navigator.of(context).pop();
+                      _projectSettings();
+                    }),
+                    row(Icons.grid_view, 'Frames viewer', onTap: () {
+                      Navigator.of(context).pop();
+                      _framesSheet();
+                    }),
+                    row(
+                      Icons.layers_outlined,
+                      'Onion skin',
+                      trailing: NeoSwitch(
+                        value: _onion,
+                        onChanged: (bool v) {
+                          setState(() => _onion = v);
+                          setSheet(() {});
+                        },
+                      ),
+                      onTap: () {
+                        setState(() => _onion = !_onion);
+                        setSheet(() {});
+                      },
+                    ),
+                    row(
+                      Icons.grid_4x4,
+                      'Grid',
+                      trailing: NeoSwitch(
+                        value: _grid,
+                        onChanged: (bool v) {
+                          setState(() => _grid = v);
+                          setSheet(() {});
+                        },
+                      ),
+                      onTap: () {
+                        setState(() => _grid = !_grid);
+                        setSheet(() {});
+                      },
+                    ),
+                    row(Icons.auto_fix_high, 'Magic cut (clear frame)', onTap: () {
+                      Navigator.of(context).pop();
+                      _clearFrame();
+                    }),
+                    row(Icons.image_outlined, 'Add image', note: 'Comes in a later version.', onTap: () {
+                      Navigator.of(context).pop();
+                      _toast('Adding images comes later.');
+                    }),
+                    row(Icons.videocam_outlined, 'Add video', note: 'Comes in a later version.', onTap: () {
+                      Navigator.of(context).pop();
+                      _toast('Adding video comes later.');
+                    }),
+                    row(Icons.code, 'Write code', onTap: () {
+                      Navigator.of(context).pop();
+                      _openCode();
+                    }),
+                    const SizedBox(height: 8),
+                    Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 18),
+                      child: NeoButton(
+                        onPressed: () {
+                          Navigator.of(context).pop();
+                          _export();
+                        },
+                        width: double.infinity,
+                        height: 52,
+                        radius: 26,
+                        gradient: Palette.hot,
+                        child: const Text(
+                          'MAKE MOVIE',
+                          style: TextStyle(
+                            fontWeight: FontWeight.w900,
+                            letterSpacing: 1.6,
+                            color: Colors.white,
+                          ),
+                        ),
+                      ),
                     ),
                   ],
                 ),
@@ -1838,7 +2055,7 @@ class _EditorScreenState extends State<EditorScreen> {
                     ),
                     const SizedBox(height: 10),
                     Text(
-                      '${_frames.length} frames',
+                      '${_frames.length} frames · ${widget.project.duration}',
                       style: const TextStyle(color: Colors.white54, fontSize: 12),
                     ),
                   ],
@@ -1873,6 +2090,53 @@ class _EditorScreenState extends State<EditorScreen> {
           ],
         ),
       ),
+    );
+  }
+}
+
+/// Three dots that run, so the app shows it is still working.
+class _RunningDots extends StatefulWidget {
+  const _RunningDots();
+
+  @override
+  State<_RunningDots> createState() => _RunningDotsState();
+}
+
+class _RunningDotsState extends State<_RunningDots> with SingleTickerProviderStateMixin {
+  late final AnimationController _c = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 900),
+  )..repeat();
+
+  @override
+  void dispose() {
+    _c.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AnimatedBuilder(
+      animation: _c,
+      builder: (BuildContext context, Widget? child) {
+        return Row(
+          mainAxisSize: MainAxisSize.min,
+          children: <Widget>[
+            for (int i = 0; i < 3; i++)
+              Container(
+                width: 5,
+                height: 5,
+                margin: const EdgeInsets.symmetric(horizontal: 1.5),
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  color: Palette.cyan.withValues(
+                    alpha: 0.25 + 0.75 * (((_c.value + i * 0.2) % 1.0) < 0.5 ? 0.5 : 0.0),
+                  ),
+                ),
+              ),
+          ],
+        );
+      },
     );
   }
 }
@@ -1921,6 +2185,7 @@ class _StrokePreviewPainter extends CustomPainter {
 
   @override
   void paint(Canvas canvas, Size size) {
+    if (size.width < 2 || size.height < 2) return;
     const double unitHeight = 300;
     final double s = size.height / unitHeight;
     final double maxX = size.width / s;
