@@ -10,7 +10,7 @@ import 'renderer.dart';
 
 /// Pixel size used when a frame is flattened for the bucket, smudge or blur
 /// tool. It is bigger than the 1000 unit canvas so zoomed drawing stays sharp.
-const int kBakePixels = 1400;
+const int kBakePixels = 900;
 
 class _FillJob {
   const _FillJob(this.png, this.x, this.y, this.color, this.tolerance);
