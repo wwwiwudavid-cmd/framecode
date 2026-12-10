@@ -4,8 +4,9 @@ import '../models/frame.dart';
 import '../ui/kit.dart';
 import 'canvas_view.dart';
 
-/// The strip of frames under the canvas.
-class Timeline extends StatelessWidget {
+/// The strip of frames under the canvas. The strip stays still while the
+/// animation plays, so your eye can follow the moving picture on top.
+class Timeline extends StatefulWidget {
   const Timeline({
     super.key,
     required this.frames,
@@ -30,6 +31,42 @@ class Timeline extends StatelessWidget {
   final void Function(int index)? onLongPress;
 
   @override
+  State<Timeline> createState() => _TimelineState();
+}
+
+class _TimelineState extends State<Timeline> {
+  static const double _itemWidth = 92;
+  final ScrollController _scroll = ScrollController();
+
+  @override
+  void didUpdateWidget(covariant Timeline old) {
+    super.didUpdateWidget(old);
+    if (!widget.playing && old.index != widget.index) {
+      _showSelected();
+    }
+  }
+
+  @override
+  void dispose() {
+    _scroll.dispose();
+    super.dispose();
+  }
+
+  /// Moves the strip only when the user picks a frame by hand.
+  void _showSelected() {
+    if (!_scroll.hasClients) return;
+    final double target = (widget.index * _itemWidth - 70).clamp(
+      0.0,
+      _scroll.position.maxScrollExtent,
+    );
+    _scroll.animateTo(
+      target,
+      duration: const Duration(milliseconds: 200),
+      curve: Curves.easeOut,
+    );
+  }
+
+  @override
   Widget build(BuildContext context) {
     return SizedBox(
       height: 92,
@@ -40,15 +77,16 @@ class Timeline extends StatelessWidget {
           const SizedBox(width: 10),
           Expanded(
             child: ListView.builder(
+              controller: _scroll,
               scrollDirection: Axis.horizontal,
-              itemCount: frames.length + 1,
+              itemCount: widget.frames.length + 1,
               padding: const EdgeInsets.symmetric(vertical: 14),
               itemBuilder: (BuildContext context, int i) {
-                if (i == frames.length) {
+                if (i == widget.frames.length) {
                   return Padding(
                     padding: const EdgeInsets.only(right: 10),
                     child: GestureDetector(
-                      onTap: onAdd,
+                      onTap: widget.onAdd,
                       child: Container(
                         width: 64,
                         decoration: BoxDecoration(
@@ -64,53 +102,69 @@ class Timeline extends StatelessWidget {
                     ),
                   );
                 }
-                final bool selected = i == index;
+                final bool selected = i == widget.index;
                 return Padding(
                   padding: const EdgeInsets.only(right: 8),
                   child: GestureDetector(
-                    onTap: () => onSelect(i),
-                    onLongPress: onLongPress == null ? null : () => onLongPress!(i),
-                    child: Container(
+                    onTap: () => widget.onSelect(i),
+                    onLongPress:
+                        widget.onLongPress == null ? null : () => widget.onLongPress!(i),
+                    child: SizedBox(
                       width: 84,
-                      padding: const EdgeInsets.all(3),
-                      decoration: BoxDecoration(
-                        gradient: selected ? Palette.accent : null,
-                        borderRadius: BorderRadius.circular(13),
-                        boxShadow: selected
-                            ? <BoxShadow>[
-                                BoxShadow(
-                                  color: Palette.electric.withValues(alpha: 0.5),
-                                  blurRadius: 14,
-                                ),
-                              ]
-                            : null,
-                        border: Border.all(
-                          color: Colors.white.withValues(alpha: selected ? 0.6 : 0.18),
+                      child: Container(
+                        padding: const EdgeInsets.all(3),
+                        decoration: BoxDecoration(
+                          gradient: selected ? Palette.accent : null,
+                          borderRadius: BorderRadius.circular(13),
+                          boxShadow: selected
+                              ? <BoxShadow>[
+                                  BoxShadow(
+                                    color: Palette.electric.withValues(alpha: 0.5),
+                                    blurRadius: 14,
+                                  ),
+                                ]
+                              : null,
+                          border: Border.all(
+                            color: Colors.white.withValues(alpha: selected ? 0.6 : 0.18),
+                          ),
                         ),
-                      ),
-                      child: Stack(
-                        children: <Widget>[
-                          FrameThumb(frame: frames[i], boxSize: 78, radius: 10),
-                          Positioned(
-                            right: 4,
-                            bottom: 4,
-                            child: Container(
-                              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                              decoration: BoxDecoration(
-                                color: Palette.pink,
-                                borderRadius: BorderRadius.circular(8),
+                        child: Stack(
+                          children: <Widget>[
+                            FrameThumb(frame: widget.frames[i], boxSize: 78, radius: 10),
+                            if (widget.playing && selected)
+                              Positioned(
+                                left: 0,
+                                right: 0,
+                                top: 0,
+                                child: Container(
+                                  height: 3,
+                                  decoration: BoxDecoration(
+                                    color: Palette.cyan,
+                                    borderRadius: BorderRadius.circular(3),
+                                  ),
+                                ),
                               ),
-                              child: Text(
-                                '${i + 1}',
-                                style: const TextStyle(
-                                  fontSize: 10,
-                                  fontWeight: FontWeight.w800,
-                                  color: Colors.white,
+                            Positioned(
+                              right: 4,
+                              bottom: 4,
+                              child: Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                decoration: BoxDecoration(
+                                  color: Palette.pink,
+                                  borderRadius: BorderRadius.circular(8),
+                                ),
+                                child: Text(
+                                  '${i + 1}',
+                                  style: const TextStyle(
+                                    fontSize: 10,
+                                    fontWeight: FontWeight.w800,
+                                    color: Colors.white,
+                                  ),
                                 ),
                               ),
                             ),
-                          ),
-                        ],
+                          ],
+                        ),
                       ),
                     ),
                   ),
@@ -126,32 +180,34 @@ class Timeline extends StatelessWidget {
   Widget _transport() {
     return GlassPanel(
       radius: 16,
-      padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 6),
+      padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 4),
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: <Widget>[
-          IconButton(
-            visualDensity: VisualDensity.compact,
-            iconSize: 20,
-            color: Colors.white.withValues(alpha: 0.8),
-            onPressed: onPrev,
-            icon: const Icon(Icons.skip_previous),
+          _button(Icons.skip_previous, widget.onPrev, 38),
+          _button(
+            widget.playing ? Icons.pause_circle_filled : Icons.play_circle_fill,
+            widget.onPlay,
+            46,
           ),
-          IconButton(
-            visualDensity: VisualDensity.compact,
-            iconSize: 26,
-            color: Colors.white,
-            onPressed: onPlay,
-            icon: Icon(playing ? Icons.pause_circle_filled : Icons.play_circle_fill),
-          ),
-          IconButton(
-            visualDensity: VisualDensity.compact,
-            iconSize: 20,
-            color: Colors.white.withValues(alpha: 0.8),
-            onPressed: onNext,
-            icon: const Icon(Icons.skip_next),
-          ),
+          _button(Icons.skip_next, widget.onNext, 38),
         ],
+      ),
+    );
+  }
+
+  Widget _button(IconData icon, VoidCallback? onTap, double size) {
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(12),
+      child: SizedBox(
+        width: size,
+        height: 56,
+        child: Icon(
+          icon,
+          size: size * 0.62,
+          color: Colors.white.withValues(alpha: onTap == null ? 0.35 : 0.9),
+        ),
       ),
     );
   }
