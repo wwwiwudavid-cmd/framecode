@@ -12,13 +12,11 @@ def edit(path, pairs):
     p.write_text(s, encoding='utf-8')
 
 
-# ---------------------------------------------------------------- pubspec.yaml
 edit('pubspec.yaml', [(
     "  cupertino_icons: ^1.0.8\n  image: ^4.2.0",
     "  cupertino_icons: ^1.0.8\n  ffmpeg_kit_flutter_new_min: ^4.0.0\n  image: ^4.2.0",
 )])
 
-# ----------------------------------------------------------------- samples.dart
 edit('lib/samples.dart', [
     (
         "const String stickmanWalk = '''",
@@ -51,7 +49,6 @@ frame
     ),
 ])
 
-# ------------------------------------------------------------------- frame.dart
 edit('lib/models/frame.dart', [
     (
         "/// How a freehand stroke looks.\nenum BrushType { brush, pencil, crayon, marker, pen, airbrush }",
@@ -136,7 +133,6 @@ enum BrushType { brush, pencil, crayon, marker, pen, airbrush, smudge, blur }"""
     ),
 ])
 
-# ------------------------------------------------------------ raster_tools.dart
 edit('lib/engine/raster_tools.dart', [
     (
         "        (strength.clamp(0.0, 1.0) * 18).round().clamp(1, 18),",
