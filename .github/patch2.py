@@ -13,14 +13,11 @@ def edit(path, pairs):
 
 
 edit('pubspec.yaml', [(
-    "  cupertino_icons: ^1.0.8\n  image: ^4.2.0",
-    "  cupertino_icons: ^1.0.8\n  ffmpeg_kit_flutter_new_min: ^4.0.0\n  image: ^4.2.0",
+    '  cupertino_icons: ^1.0.8\n  image: ^4.2.0',
+    '  cupertino_icons: ^1.0.8\n  ffmpeg_kit_flutter_new_min: ^4.0.0\n  image: ^4.2.0',
 )])
 
-edit('lib/samples.dart', [
-    (
-        "const String stickmanWalk = '''",
-        r"""/// The easiest script. One order per line, with a note on each line.
+FIRST = """/// The easiest script. One order per line, with a note on each line.
 const String firstScript = '''
 // START HERE
 // A script is a list of orders, one on each line.
@@ -41,8 +38,12 @@ frame
 color #e53935
 circle 500 500 120
 frame
-''';\n\nconst String stickmanWalk = '''""",
-    ),
+''';
+
+const String stickmanWalk = '''"""
+
+edit('lib/samples.dart', [
+    ("const String stickmanWalk = '''", FIRST),
     (
         "const List<Sample> samples = <Sample>[\n  Sample('Stickman walk', stickmanWalk),",
         "const List<Sample> samples = <Sample>[\n  Sample('Start here', firstScript),\n  Sample('Stickman walk', stickmanWalk),",
