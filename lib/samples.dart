@@ -6,6 +6,29 @@ class Sample {
   final String code;
 }
 
+/// The easiest script. One order per line, with a note on each line.
+const String firstScript = '''
+// START HERE
+// A script is a list of orders, one on each line.
+// The canvas is 1000 wide and 1000 tall.
+// x goes right, y goes down.
+
+color #101820      // ink color
+width 10           // line thickness
+
+circle 500 500 200 // x, y, radius (outline)
+dot 500 500 40     // x, y, radius (filled)
+line 200 800 800 800
+
+// A "frame" line ends this picture and starts the next one.
+frame
+
+// Change one number and run again to see what it does.
+color #e53935
+circle 500 500 120
+frame
+''';
+
 const String stickmanWalk = '''
 // Stickman walk cycle
 // Every loop makes one frame.
@@ -101,6 +124,7 @@ for i = 0 to 15 {
 ''';
 
 const List<Sample> samples = <Sample>[
+  Sample('Start here', firstScript),
   Sample('Stickman walk', stickmanWalk),
   Sample('Bouncing ball', bouncingBall),
   Sample('Spinning square', spinningSquare),

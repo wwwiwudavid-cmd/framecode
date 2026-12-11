@@ -7,7 +7,10 @@ import 'dart:ui';
 const double kCanvasSize = 1000;
 
 /// How a freehand stroke looks.
-enum BrushType { brush, pencil, crayon, marker, pen, airbrush }
+///
+/// [smudge] and [blur] are brushes, not tools: you draw with them like any
+/// other brush, and the app changes the paint under the stroke on release.
+enum BrushType { brush, pencil, crayon, marker, pen, airbrush, smudge, blur }
 
 extension BrushTypeName on BrushType {
   String get label {
@@ -24,8 +27,16 @@ extension BrushTypeName on BrushType {
         return 'Pen';
       case BrushType.airbrush:
         return 'Airbrush';
+      case BrushType.smudge:
+        return 'Smudge';
+      case BrushType.blur:
+        return 'Blur';
     }
   }
+
+  /// Soft brushes work on the pixels of the frame, so the live preview draws
+  /// a light hint and the real change happens when the finger lifts.
+  bool get isSoft => this == BrushType.smudge || this == BrushType.blur;
 }
 
 /// One drawing instruction. Hand strokes and code commands share this type,
@@ -82,6 +93,9 @@ class StrokeOp extends DrawOp {
     final double strokeWidth = math.max(0.8, width * s);
     final List<Offset> pts = points.map((Offset p) => p * s).toList();
 
+    // Soft brushes change pixels. They are applied when the stroke ends.
+    if (brush.isSoft) return;
+
     final Paint paint = Paint()
       ..style = PaintingStyle.stroke
       ..strokeCap = StrokeCap.round
@@ -91,6 +105,20 @@ class StrokeOp extends DrawOp {
       paint
         ..blendMode = BlendMode.clear
         ..color = const Color(0xFF000000);
+    }
+
+    // One tap is a round dot, not a ring. A stroke path with no length draws
+    // only an outline, so a dot needs a filled circle.
+    if (pts.length == 1) {
+      canvas.drawCircle(
+        pts.first,
+        strokeWidth / 2,
+        Paint()
+          ..style = PaintingStyle.fill
+          ..color = paint.color
+          ..blendMode = erase ? BlendMode.clear : BlendMode.srcOver,
+      );
+      return;
     }
 
     switch (brush) {
@@ -124,6 +152,10 @@ class StrokeOp extends DrawOp {
         _grain(canvas, pts, strokeWidth, paint, 0.42, 7);
       case BrushType.airbrush:
         _grain(canvas, pts, strokeWidth * 1.5, paint, 0.16, 5);
+      case BrushType.smudge:
+      case BrushType.blur:
+        // Handled on release, by RasterTools.
+        break;
     }
   }
 

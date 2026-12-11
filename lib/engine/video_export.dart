@@ -1,6 +1,4 @@
-from pathlib import Path
-
-BODY = """import 'dart:io';
+import 'dart:io';
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 
@@ -71,7 +69,3 @@ class VideoExporter {
     }
   }
 }
-"""
-
-Path('lib/engine/video_export.dart').write_text(BODY, encoding='utf-8')
-print('PATCH 8 OK')

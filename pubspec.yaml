@@ -10,6 +10,7 @@ dependencies:
   flutter:
     sdk: flutter
   cupertino_icons: ^1.0.8
+  ffmpeg_kit_flutter_new_min: ^4.0.0
   image: ^4.2.0
   path_provider: ^2.1.4
   permission_handler: ^11.3.1
