@@ -12,11 +12,6 @@ def edit(path, pairs):
     p.write_text(s, encoding='utf-8')
 
 
-edit('pubspec.yaml', [(
-    '  cupertino_icons: ^1.0.8\n  image: ^4.2.0',
-    '  cupertino_icons: ^1.0.8\n  ffmpeg_kit_flutter_new_min: ^4.0.0\n  image: ^4.2.0',
-)])
-
 FIRST = """/// The easiest script. One order per line, with a note on each line.
 const String firstScript = '''
 // START HERE
@@ -31,23 +26,27 @@ circle 500 500 200 // x, y, radius (outline)
 dot 500 500 40     // x, y, radius (filled)
 line 200 800 800 800
 
-// A "frame" line ends this picture and starts the next one.
+// "frame" ends this picture and starts the next one.
 frame
 
 // Change one number and run again to see what it does.
 color #e53935
 circle 500 500 120
 frame
-''';
+'''
 
 const String stickmanWalk = '''"""
 
+LIST_OLD = """const List<Sample> samples = <Sample>[
+  Sample('Stickman walk', stickmanWalk),"""
+
+LIST_NEW = """const List<Sample> samples = <Sample>[
+  Sample('Start here', firstScript),
+  Sample('Stickman walk', stickmanWalk),"""
+
 edit('lib/samples.dart', [
     ("const String stickmanWalk = '''", FIRST),
-    (
-        "const List<Sample> samples = <Sample>[\n  Sample('Stickman walk', stickmanWalk),",
-        "const List<Sample> samples = <Sample>[\n  Sample('Start here', firstScript),\n  Sample('Stickman walk', stickmanWalk),",
-    ),
+    (LIST_OLD, LIST_NEW),
 ])
 
 print('PATCH 2 OK')
