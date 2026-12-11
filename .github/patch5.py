@@ -14,6 +14,26 @@ def edit(path, pairs):
 
 E = 'lib/screens/editor_screen.dart'
 
+CANVAS_OLD = """                          child: CustomPaint(
+                            painter: FramePainter(
+                              frame: _frame,"""
+
+CANVAS_NEW = """                          child: RepaintBoundary(
+                            child: CustomPaint(
+                            painter: FramePainter(
+                              frame: _frame,"""
+
+CLOSE_OLD = """                                  : null,
+                            ),
+                          ),
+                        ),"""
+
+CLOSE_NEW = """                                  : null,
+                            ),
+                          ),
+                          ),
+                        ),"""
+
 PREVIEW_OLD = """    canvas.save();
     canvas.scale(s);
     StrokeOp(
@@ -50,38 +70,14 @@ PREVIEW_NEW = """    canvas.save();
     }
     canvas.restore();"""
 
-CANVAS_OLD = """                        child: CustomPaint(
-                          painter: FramePainter(
-                            frame: _frame,"""
-
-CANVAS_NEW = """                        child: RepaintBoundary(
-                          child: CustomPaint(
-                          painter: FramePainter(
-                            frame: _frame,"""
-
-CLOSE_OLD = """                              preview: _shapeFrom != null && _shapeTo != null && _makeShape(_shapeFrom!, _shapeTo!) != null
-                                  ? _makeShape(_shapeFrom!, _shapeTo!)
-                                  : null,
-                            ),
-                          ),
-                        ),"""
-
-CLOSE_NEW = """                              preview: _shapeFrom != null && _shapeTo != null && _makeShape(_shapeFrom!, _shapeTo!) != null
-                                  ? _makeShape(_shapeFrom!, _shapeTo!)
-                                  : null,
-                            ),
-                          ),
-                          ),
-                        ),"""
-
 edit(E, [
     ("import '../engine/raster_tools.dart'\nimport '../engine/video_export.dart';",
      "import '../engine/raster_tools.dart';\nimport '../engine/video_export.dart';"),
-    ("                    Text(\n                      'Smooth strokes, no cracks. Pick the feel you want.',",
-     "                    Text(\n                      'Smooth strokes, no cracks. Smudge and Blur change the paint under your finger.',"),
+    ("                      'Smooth strokes, no cracks. Pick the feel you want.',",
+     "                      'Smooth strokes, no cracks. Smudge and Blur change the paint under your finger.',"),
     (PREVIEW_OLD, PREVIEW_NEW),
     (CANVAS_OLD, CANVAS_NEW),
     (CLOSE_OLD, CLOSE_NEW),
 ])
 
-print('PATCH 5 OK')
+print('PATCH 5B OK')
